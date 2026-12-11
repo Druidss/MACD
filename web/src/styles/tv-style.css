@@ -1,0 +1,540 @@
+/* ============================================================
+   TradingView Supercharts Dark — Exact CSS Styling & Layout
+   ============================================================ */
+
+:root {
+  --tv-bg-canvas: #131722;
+  --tv-bg-panel: #1e222d;
+  --tv-bg-elevated: #2a2e39;
+  --tv-bg-hover: #2a2e39;
+  --tv-border: #2a2e39;
+  --tv-border-subtle: #1f2330;
+  --tv-text-primary: #d1d4dc;
+  --tv-text-secondary: #787b86;
+  --tv-text-muted: #5d606b;
+  --tv-accent: #2962ff;
+  --tv-accent-hover: #1e53e5;
+  --tv-bull: #089981;
+  --tv-bear: #f23645;
+  --tv-warn: #f59e0b;
+  --tv-font: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu,
+    'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --tv-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--tv-bg-canvas);
+  color: var(--tv-text-primary);
+  font-family: var(--tv-font);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Override Vela design tokens to mirror TradingView Supercharts Dark */
+[data-vela-theme] {
+  --vela-bg: #131722;
+  --vela-surface: #131722;
+  --vela-surface-elevated: #1e222d;
+  --vela-surface-muted: #1e222d;
+  --vela-panel-bg: #1e222d;
+  --vela-popover-bg: #1e222d;
+  --vela-border: #2a2e39;
+  --vela-border-subtle: #232734;
+  --vela-text: #d1d4dc;
+  --vela-text-muted: #787b86;
+  --vela-accent: #2962ff;
+  --vela-accent-hover: #1e53e5;
+  --vela-up: #089981;
+  --vela-down: #f23645;
+  --vela-radius: 4px;
+  --vela-font-sans: var(--tv-font);
+}
+
+/* App Shell: Chart Stage + Resizable TV Bottom Dock */
+.tv-app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  background: var(--tv-bg-canvas);
+  overflow: hidden;
+}
+
+.tv-chart-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 220px;
+  width: 100%;
+  overflow: hidden;
+}
+
+#vela-root {
+  width: 100%;
+  height: 100%;
+}
+
+/* Splitter bar between chart and bottom dock */
+.tv-drawer-resizer {
+  height: 4px;
+  background: var(--tv-border);
+  cursor: row-resize;
+  flex: 0 0 4px;
+  transition: background 0.12s ease;
+}
+
+.tv-drawer-resizer:hover,
+.tv-drawer-resizer.dragging {
+  background: var(--tv-accent);
+}
+
+/* TradingView Bottom Dock (Strategy Tester / Pine Editor / Data) */
+.tv-bottom-drawer {
+  display: flex;
+  flex-direction: column;
+  height: 270px;
+  min-height: 36px;
+  max-height: 75vh;
+  background: var(--tv-bg-canvas);
+  border-top: 1px solid var(--tv-border);
+  flex: 0 0 auto;
+  user-select: none;
+}
+
+.tv-bottom-drawer.collapsed {
+  height: 36px !important;
+}
+
+.tv-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--tv-bg-canvas);
+  border-bottom: 1px solid var(--tv-border);
+  gap: 8px;
+}
+
+.tv-drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tv-drawer-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tv-tab-btn {
+  position: relative;
+  height: 100%;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  color: var(--tv-text-secondary);
+  font-family: var(--tv-font);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: color 0.12s ease;
+}
+
+.tv-tab-btn:hover {
+  color: var(--tv-text-primary);
+}
+
+.tv-tab-btn.active {
+  color: var(--tv-text-primary);
+}
+
+.tv-tab-btn.active::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  background: var(--tv-accent);
+  border-radius: 2px 2px 0 0;
+}
+
+.tv-drawer-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tv-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--tv-bg-panel);
+  border: 1px solid var(--tv-border);
+  color: var(--tv-text-secondary);
+}
+
+.tv-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tv-bull);
+}
+
+.tv-status-dot.delayed {
+  background: var(--tv-warn);
+}
+
+.tv-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tv-text-secondary);
+  font-family: var(--tv-font);
+  font-size: 12px;
+  cursor: pointer;
+  gap: 4px;
+}
+
+.tv-icon-btn:hover {
+  background: var(--tv-bg-hover);
+  color: var(--tv-text-primary);
+}
+
+.tv-btn-primary {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 4px;
+  border: none;
+  background: var(--tv-accent);
+  color: #ffffff;
+  font-family: var(--tv-font);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.tv-btn-primary:hover {
+  background: var(--tv-accent-hover);
+}
+
+.tv-btn-secondary {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--tv-border);
+  background: var(--tv-bg-panel);
+  color: var(--tv-text-primary);
+  font-family: var(--tv-font);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tv-btn-secondary:hover {
+  background: var(--tv-bg-hover);
+  border-color: #3a3f4f;
+}
+
+.tv-drawer-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 10px 14px;
+  user-select: text;
+}
+
+.tv-bottom-drawer.collapsed .tv-drawer-body {
+  display: none;
+}
+
+/* Strategy Tester Controls Bar */
+.tv-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--tv-border-subtle);
+}
+
+.tv-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--tv-text-secondary);
+}
+
+.tv-field input,
+.tv-field select {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--tv-border);
+  background: var(--tv-bg-panel);
+  color: var(--tv-text-primary);
+  font-family: var(--tv-font);
+  font-size: 12px;
+}
+
+.tv-field input[type='number'] {
+  width: 64px;
+}
+
+.tv-field input:focus,
+.tv-field select:focus {
+  outline: none;
+  border-color: var(--tv-accent);
+}
+
+/* Comparison Grid: EMA21/52 vs EMA26/52 */
+.tv-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 900px) {
+  .tv-compare-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.tv-strategy-card {
+  background: var(--tv-bg-panel);
+  border: 1px solid var(--tv-border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.tv-strategy-card.selected {
+  border-color: var(--tv-accent);
+}
+
+.tv-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+
+.tv-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tv-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tv-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(41, 98, 255, 0.16);
+  color: #7ea6ff;
+  border: 1px solid rgba(41, 98, 255, 0.35);
+}
+
+.tv-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.tv-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tv-kpi-label {
+  font-size: 11px;
+  color: var(--tv-text-secondary);
+}
+
+.tv-kpi-val {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-pos {
+  color: var(--tv-bull);
+}
+
+.tv-neg {
+  color: var(--tv-bear);
+}
+
+.tv-sparkline-wrap {
+  height: 46px;
+  width: 100%;
+  background: #131722;
+  border: 1px solid var(--tv-border-subtle);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+/* Trade List Table */
+.tv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-table th {
+  position: sticky;
+  top: 0;
+  text-align: left;
+  padding: 6px 8px;
+  background: var(--tv-bg-panel);
+  color: var(--tv-text-secondary);
+  font-weight: 500;
+  border-bottom: 1px solid var(--tv-border);
+  z-index: 1;
+}
+
+.tv-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--tv-border-subtle);
+  color: var(--tv-text-primary);
+}
+
+.tv-table tbody tr {
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.tv-table tbody tr:hover {
+  background: rgba(41, 98, 255, 0.12);
+}
+
+/* Pine Editor */
+.tv-editor-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+}
+
+.tv-pine-textarea {
+  width: 100%;
+  min-height: 135px;
+  flex: 1 1 auto;
+  padding: 10px 12px;
+  background: #0f131c;
+  color: #d1d4dc;
+  border: 1px solid var(--tv-border);
+  border-radius: 4px;
+  font-family: var(--tv-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  tab-size: 4;
+}
+
+.tv-pine-textarea:focus {
+  outline: none;
+  border-color: var(--tv-accent);
+}
+
+.tv-editor-msg {
+  font-size: 12px;
+  color: var(--tv-text-secondary);
+}
+
+.tv-editor-msg.ok {
+  color: var(--tv-bull);
+}
+
+.tv-editor-msg.err {
+  color: var(--tv-bear);
+}
+
+/* Data & Annotations Panel */
+.tv-info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.tv-info-card {
+  background: var(--tv-bg-panel);
+  border: 1px solid var(--tv-border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.tv-info-card h4 {
+  margin: 0 0 6px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tv-text-primary);
+}
+
+.tv-info-line {
+  font-size: 12px;
+  color: var(--tv-text-secondary);
+  line-height: 1.6;
+}
+
+.tv-era-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* Scrollbar styling matching TV Dark */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--tv-bg-canvas);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2e39;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #434651;
+}

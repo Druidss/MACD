@@ -1,0 +1,87 @@
+{
+  "updatedAt": "2026-12-11T10:16:06Z",
+  "format": "[time_ms, open, high, low, close, volume]",
+  "btc": {
+    "symbol": "BTCUSDT",
+    "genesisUtc": "2009-01-03T00:00:00Z",
+    "preMarketZeroDays": 592,
+    "timeframes": {
+      "1D": {
+        "file": "btc/BTC_1D.json",
+        "gzip": false,
+        "bars": 5960,
+        "startUtc": "2010-08-18T00:00:00Z",
+        "endUtc": "2026-12-11T00:00:00Z",
+        "bytes": 326785,
+        "provenance": [
+          {
+            "range": "2009-01-03 .. 2010-08-17",
+            "source": "Bitcoin Genesis (pre-market $0)"
+          },
+          {
+            "range": "2010-08-18 .. 2014-09-16",
+            "source": "Blockchain.com USD market price"
+          },
+          {
+            "range": "2014-09-17 .. 2017-08-16",
+            "source": "Yahoo Finance BTC-USD OHLCV"
+          },
+          {
+            "range": "2017-08-17 .. present",
+            "source": "Binance BTCUSDT spot 1d OHLCV"
+          }
+        ]
+      },
+      "240": {
+        "file": "btc/BTC_4H.json.gz",
+        "gzip": true,
+        "bars": 20404,
+        "startUtc": "2017-08-17T04:00:00Z",
+        "endUtc": "2026-12-11T08:00:00Z",
+        "bytes": 462408,
+        "provenance": [
+          {
+            "range": "2017-08-17 .. present",
+            "source": "Binance BTCUSDT spot 4h OHLCV"
+          }
+        ]
+      },
+      "60": {
+        "file": "btc/BTC_1H.json.gz",
+        "gzip": true,
+        "bars": 81551,
+        "startUtc": "2017-08-17T04:00:00Z",
+        "endUtc": "2026-12-11T10:00:00Z",
+        "bytes": 1745269,
+        "provenance": [
+          {
+            "range": "2017-08-17 .. present",
+            "source": "Binance BTCUSDT spot 1h OHLCV"
+          }
+        ]
+      }
+    }
+  },
+  "nq": {
+    "symbol": "NQ1!",
+    "note": "CME E-mini Nasdaq-100 Futures via Yahoo Finance (NQ=F). Free delayed/EOD feed; CME real-time requires paid market-data license.",
+    "timeframes": {
+      "1D": {
+        "file": "nq/NQ_1D.json",
+        "gzip": false,
+        "bars": 6624,
+        "startUtc": "2000-09-18T00:00:00Z",
+        "endUtc": "2026-12-11T00:00:00Z",
+        "bytes": 366007
+      },
+      "60": {
+        "file": "nq/NQ_1H.json.gz",
+        "gzip": true,
+        "bars": 11304,
+        "startUtc": "2024-12-22T23:00:00Z",
+        "endUtc": "2026-12-11T10:06:03Z",
+        "bytes": 194545
+      }
+    }
+  }
+}

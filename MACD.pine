@@ -1,6 +1,6 @@
 //@version=5
 strategy("EMA + MACD 线段突破策略",
-         shorttitle="EMA21-MACD-1H",
+         shorttitle="EMA21-MACD-1H-V2",
          overlay=true,
          initial_capital=1000,
          default_qty_type=strategy.cash,
@@ -22,6 +22,13 @@ macd_signal = input.int(9, "MACD 信号线周期", group=groupIndicator)
 groupSegment = "线段过滤"
 delay_bars = input.int(25, "下跌线段确认K线数", minval=1, group=groupSegment, tooltip="DEA下穿0轴后，等待N根K线才确认为下跌线段")
 
+groupFilter = "四小时过滤"
+h4_dif_threshold = input.float(1500, "4H DIF阈值", group=groupFilter, tooltip="当4小时DIF大于此值时不做单")
+
+groupExit = "止盈止损"
+stop_loss_offset = input.int(300, "止损偏移点数", group=groupExit, tooltip="EMA52±300点作为止损")
+pivot_lookback = input.int(10, "前高回溯周期", minval=2, group=groupExit, tooltip="检测前高的K线数")
+
 // ============================================
 // 2. 时间周期检查
 // ============================================
@@ -35,13 +42,11 @@ if timeframe.period != "60"
 ema21 = ta.ema(close, ema21_length)
 ema52 = ta.ema(close, ema52_length)
 
-// MACD
+// 1小时MACD
 [dif, dea, macd_hist] = ta.macd(close, macd_fast, macd_slow, macd_signal)
 
-
-// ===== 调用库函数检测阴阳冕 =====
-//yinYangCrownDetected = YZM.detectYinYangCrown(fastLength, slowLength, signalLength)
-//if yinYangCrownDetected == 1
+// 4小时MACD的DIF
+[dif_4h, dea_4h, macd_hist_4h] = request.security(syminfo.tickerid, "240", ta.macd(close, macd_fast, macd_slow, macd_signal))
 
 // ============================================
 // 4. 上涨线段识别（带延迟确认）
@@ -49,53 +54,91 @@ ema52 = ta.ema(close, ema52_length)
 dea_cross_above_zero = ta.crossover(dea, 0)
 dea_cross_below_zero = ta.crossunder(dea, 0)
 
-// 线段状态：true=上涨线段或延迟期，false=下跌线段
 var bool in_tradable_segment = false
-// 延迟计数器：记录DEA下穿0轴后经过的K线数
 var int delay_counter = 0
 
 if dea_cross_above_zero
-    // DEA上穿0轴：进入上涨线段
     in_tradable_segment := true
     delay_counter := 0
 
 if dea_cross_below_zero
-    // DEA下穿0轴：开始延迟计数，暂时还算可交易期
     delay_counter := 1
     in_tradable_segment := true
 else if delay_counter > 0 and delay_counter < delay_bars
-    // 延迟期内：继续计数
     delay_counter := delay_counter + 1
     in_tradable_segment := true
 else if delay_counter >= delay_bars
-    // 延迟期结束：确认为下跌线段
     in_tradable_segment := false
 
-// 判断是否在延迟期
 in_delay_period = delay_counter > 0 and delay_counter < delay_bars
 
 // ============================================
-// 5. 入场和出场信号
+// 5. 过滤条件
+// ============================================
+// 四小时DIF不能太高（避免高位做多）
+h4_filter = dif_4h <= h4_dif_threshold
+
+// EMA21必须大于EMA52（多头趋势）
+ema_filter = ema21 > ema52
+
+// ============================================
+// 6. 前高检测
+// ============================================
+// 检测近期前高（非ATH）
+pivot_high = ta.pivothigh(high, pivot_lookback, pivot_lookback)
+var float recent_high = na
+var float entry_price = na
+var bool half_closed = false
+
+// 更新近期前高
+if not na(pivot_high)
+    recent_high := pivot_high
+
+// ============================================
+// 7. 入场和出场信号
 // ============================================
 in_position = strategy.position_size > 0
 
-// 入场：价格向上突破EMA21 且 在可交易线段内（上涨线段或延迟期）
-long_entry = ta.crossover(close, ema21) and in_tradable_segment
+// 入场条件：突破EMA21 + 在可交易线段内 + 通过过滤条件
+long_entry = ta.crossover(close, ema21) and in_tradable_segment and h4_filter and ema_filter
 
-// 出场：价格跌破EMA52
-long_exit = ta.crossunder(close, ema52)
+// 止损条件：跌破EMA52-300点
+stop_loss_level = ema52 - stop_loss_offset
+long_stop_loss = close < stop_loss_level
+
+// 止盈条件：突破近期前高
+breakout_recent_high = not na(recent_high) and close > recent_high and not half_closed
+
+// 二次止损：已平掉50%后，跌破EMA52+300点
+second_stop_loss_level = ema52 + stop_loss_offset
+long_second_stop_loss = half_closed and close < second_stop_loss_level
 
 // ============================================
-// 6. 策略执行
+// 8. 策略执行
 // ============================================
 if long_entry and not in_position
     strategy.entry("多单", strategy.long)
+    entry_price := close
+    half_closed := false
+    // 重置前高（从入场点开始寻找新的前高）
+    recent_high := na
 
-if long_exit and in_position
-    strategy.close("多单")
+// 止盈50%：突破前高
+if breakout_recent_high and in_position
+    strategy.close("多单", qty_percent=50, comment="止盈50%")
+    half_closed := true
+
+// 止损：跌破EMA52-300点（全部仓位）
+if long_stop_loss and in_position and not half_closed
+    strategy.close("多单", comment="止损")
+
+// 二次止损：已平50%后，跌破EMA52+300点（剩余50%）
+if long_second_stop_loss and in_position
+    strategy.close("多单", comment="二次止损")
+    half_closed := false
 
 // ============================================
-// 7. 图表可视化
+// 9. 图表可视化
 // ============================================
 // 绘制EMA
 p_ema21 = plot(ema21, "EMA21", color=color.blue, linewidth=2)
@@ -104,22 +147,52 @@ p_ema52 = plot(ema52, "EMA52", color=color.orange, linewidth=2)
 // 填充EMA之间的区域
 fill(p_ema21, p_ema52, color=ema21 > ema52 ? color.new(color.green, 90) : color.new(color.red, 90))
 
+// 绘制止损线
+plot(stop_loss_level, "止损线", color=color.new(color.red, 0), style=plot.style_stepline, linewidth=1)
+plot(in_position and half_closed ? second_stop_loss_level : na, "二次止损线", color=color.new(color.purple, 0), style=plot.style_stepline, linewidth=1)
+
+// 绘制前高
+plot(not na(recent_high) ? recent_high : na, "前高", color=color.new(color.green, 50), style=plot.style_circles, linewidth=2)
+
 // 标记线段状态
-// 上涨线段：浅蓝色背景
-// 延迟期：浅黄色背景
-// 下跌线段：无背景
 segment_color = in_tradable_segment ? (in_delay_period ? color.new(color.yellow, 95) : color.new(color.aqua, 95)) : na
 bgcolor(segment_color, title="线段背景")
+
+// 标记过滤条件状态
+filter_ok = h4_filter and ema_filter
+bgcolor(not filter_ok ? color.new(color.red, 97) : na, title="过滤不通过")
 
 // 标记线段起点和终点
 plotshape(dea_cross_above_zero, "线段起点↑", shape.triangleup, location.belowbar, color=color.new(color.green, 0), size=size.tiny)
 plotshape(dea_cross_below_zero, "延迟期开始↓", shape.triangledown, location.abovebar, color=color.new(color.orange, 0), size=size.tiny)
 plotshape(delay_counter == delay_bars, "下跌线段确认", shape.xcross, location.abovebar, color=color.new(color.red, 0), size=size.small)
 
+// 标记前高突破
+plotshape(breakout_recent_high, "突破前高", shape.diamond, location.abovebar, color=color.new(color.green, 0), size=size.small)
+
 // ============================================
-// 8. 警报设置
+// 10. 信息面板
+// ============================================
+var table info_table = table.new(position.top_right, 2, 5, border_width=1)
+if barstate.islast
+    table.cell(info_table, 0, 0, "4H DIF", text_color=color.white, bgcolor=color.gray)
+    table.cell(info_table, 1, 0, str.tostring(dif_4h, "#.##"), text_color=dif_4h > h4_dif_threshold ? color.red : color.lime, bgcolor=color.gray)
+    
+    table.cell(info_table, 0, 1, "EMA趋势", text_color=color.white, bgcolor=color.gray)
+    table.cell(info_table, 1, 1, ema21 > ema52 ? "多头✓" : "空头✗", text_color=ema21 > ema52 ? color.lime : color.red, bgcolor=color.gray)
+    
+    table.cell(info_table, 0, 2, "过滤状态", text_color=color.white, bgcolor=color.gray)
+    table.cell(info_table, 1, 2, filter_ok ? "通过✓" : "拒绝✗", text_color=filter_ok ? color.lime : color.red, bgcolor=color.gray)
+    
+    table.cell(info_table, 0, 3, "持仓状态", text_color=color.white, bgcolor=color.gray)
+    table.cell(info_table, 1, 3, in_position ? (half_closed ? "50%仓位" : "满仓") : "空仓", text_color=in_position ? color.yellow : color.gray, bgcolor=color.gray)
+
+// ============================================
+// 11. 警报设置
 // ============================================
 alertcondition(long_entry, "做多信号", "{{ticker}} 突破EMA21入场 | 周期:{{interval}} | 价格:{{close}}")
-alertcondition(long_exit, "出场信号", "{{ticker}} 跌破EMA52出场 | 周期:{{interval}} | 价格:{{close}}")
+alertcondition(long_stop_loss, "止损信号", "{{ticker}} 跌破止损线 | 周期:{{interval}} | 价格:{{close}}")
+alertcondition(breakout_recent_high, "止盈50%", "{{ticker}} 突破前高止盈50% | 周期:{{interval}} | 价格:{{close}}")
+alertcondition(long_second_stop_loss, "二次止损", "{{ticker}} 二次止损信号 | 周期:{{interval}} | 价格:{{close}}")
 alertcondition(dea_cross_above_zero, "线段起点", "{{ticker}} MACD线段起点 (DEA上穿0轴)")
 alertcondition(dea_cross_below_zero, "线段终点", "{{ticker}} MACD线段终点 (DEA下穿0轴)")

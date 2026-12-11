@@ -1,0 +1,651 @@
+import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import {
+  getFullBtcSeries,
+  loadManifest,
+  type DatasetManifest,
+  type LiveFeedStatus,
+} from '../providers/fullHistoryProvider';
+import {
+  runMacdEmaBacktest,
+  type BacktestResult,
+  type StrategyParams,
+  type TradeRecord,
+} from '../strategies/backtester';
+import { STRATEGY_PRESETS } from '../strategies/presets';
+
+type DrawerTab = 'tester' | 'trades' | 'editor' | 'data';
+
+function escapeHtml(s: string): string {
+  return s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function fmtDateTime(ms: number): string {
+  if (!ms) return '-';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:00`;
+}
+
+function fmtMoney(v: number): string {
+  const sign = v >= 0 ? '+' : '-';
+  return `${sign}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
+}
+
+function fmtPct(v: number): string {
+  const sign = v >= 0 ? '+' : '';
+  return `${sign}${v.toFixed(2)}%`;
+}
+
+function renderEquitySvg(curve: Array<{ time: number; equity: number }>, initialCap: number): string {
+  if (curve.length < 2) {
+    return '<svg viewBox="0 0 300 46" width="100%" height="46"><text x="10" y="27" fill="#787B86" font-size="11">暂无成交曲线</text></svg>';
+  }
+  const w = 360;
+  const h = 46;
+  const padY = 4;
+  let minEq = initialCap;
+  let maxEq = initialCap;
+  for (const pt of curve) {
+    if (pt.equity < minEq) minEq = pt.equity;
+    if (pt.equity > maxEq) maxEq = pt.equity;
+  }
+  const span = Math.max(1, maxEq - minEq);
+  const toX = (i: number) => (i / (curve.length - 1)) * w;
+  const toY = (eq: number) => h - padY - ((eq - minEq) / span) * (h - padY * 2);
+
+  const pts = curve.map((pt, i) => `${toX(i).toFixed(1)},${toY(pt.equity).toFixed(1)}`).join(' ');
+  const baseY = toY(initialCap).toFixed(1);
+  const lastEq = curve[curve.length - 1].equity;
+  const stroke = lastEq >= initialCap ? '#089981' : '#F23645';
+  const fill = lastEq >= initialCap ? 'rgba(8, 153, 129, 0.16)' : 'rgba(242, 54, 69, 0.16)';
+  const areaPts = `0,${h} ${pts} ${w},${h}`;
+
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none">
+    <line x1="0" y1="${baseY}" x2="${w}" y2="${baseY}" stroke="#2A2E39" stroke-dasharray="3,3" stroke-width="1"/>
+    <polygon points="${areaPts}" fill="${fill}"/>
+    <polyline points="${pts}" fill="none" stroke="${stroke}" stroke-width="1.6"/>
+  </svg>`;
+}
+
+export interface StrategyDrawerController {
+  setFeedStatus(status: LiveFeedStatus, detail: string): void;
+  refreshBacktest(): Promise<void>;
+}
+
+export function mountStrategyDrawer(
+  container: HTMLElement,
+  resizer: HTMLElement,
+  workspace: VelaWorkspace
+): StrategyDrawerController {
+  let activeTab: DrawerTab = 'tester';
+  let collapsed = false;
+  let selectedStrategyKey: 'ema21' | 'ema26' = 'ema21';
+  let tradeFilter: 'all' | 'win' | 'loss' = 'all';
+  let dateRangePreset: 'all' | '3y' | '1y' | '6m' = 'all';
+
+  let customParams = {
+    emaExit: 52,
+    delayBars: 25,
+    h4DifThreshold: 1500,
+    stopLossOffset: 300,
+    pivotLookback: 10,
+  };
+
+  let res21: BacktestResult | null = null;
+  let res26: BacktestResult | null = null;
+  let manifest: DatasetManifest | null = null;
+  let editorPresetId = STRATEGY_PRESETS[0].id;
+  let editorCode = STRATEGY_PRESETS[0].code;
+  let editorMsg = { kind: '' as '' | 'ok' | 'err', text: '点击“编译并运行到图表”即可通过 PineTS 在当前 K 线图执行并打标' };
+  let feedStatus: { status: LiveFeedStatus; detail: string } = {
+    status: 'ws',
+    detail: 'BTCUSDT 1H · 正在连接 Binance 实时流',
+  };
+
+  // Drag resizer
+  let dragging = false;
+  let dragStartY = 0;
+  let dragStartH = 270;
+
+  resizer.addEventListener('mousedown', (e) => {
+    if (collapsed) return;
+    dragging = true;
+    dragStartY = e.clientY;
+    dragStartH = container.getBoundingClientRect().height;
+    resizer.classList.add('dragging');
+    document.body.style.cursor = 'row-resize';
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const delta = dragStartY - e.clientY;
+    const nextH = Math.max(120, Math.min(window.innerHeight * 0.72, dragStartH + delta));
+    container.style.height = `${Math.round(nextH)}px`;
+    workspace.resize();
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove('dragging');
+    document.body.style.cursor = '';
+    workspace.resize();
+  });
+
+  function computeStartMs(): number {
+    const now = Date.now();
+    if (dateRangePreset === '6m') return now - 180 * 86_400_000;
+    if (dateRangePreset === '1y') return now - 365 * 86_400_000;
+    if (dateRangePreset === '3y') return now - 3 * 365 * 86_400_000;
+    return 0;
+  }
+
+  async function refreshBacktest(): Promise<void> {
+    try {
+      const [bars1h, bars4h] = await Promise.all([getFullBtcSeries('60'), getFullBtcSeries('240')]);
+      const common: Omit<StrategyParams, 'emaEntry'> = {
+        emaExit: customParams.emaExit,
+        macdFast: 12,
+        macdSlow: 26,
+        macdSignal: 9,
+        delayBars: customParams.delayBars,
+        h4DifThreshold: customParams.h4DifThreshold,
+        stopLossOffset: customParams.stopLossOffset,
+        pivotLookback: customParams.pivotLookback,
+        initialCapital: 1000,
+        orderCash: 20000,
+        commissionPct: 0.1,
+        startTimeMs: computeStartMs(),
+      };
+      res21 = runMacdEmaBacktest(bars1h, bars4h, { ...common, emaEntry: 21 });
+      res26 = runMacdEmaBacktest(bars1h, bars4h, { ...common, emaEntry: 26 });
+      render();
+    } catch (err) {
+      console.error('Backtest error:', err);
+    }
+  }
+
+  async function applyPineToChart(code: string, label: string): Promise<void> {
+    try {
+      const chart = workspace.chart;
+      const result = await chart.runIndicator(code, { language: 'pine' });
+      if (!result.ok) {
+        const msg = result.error instanceof Error ? result.error.message : String(result.error ?? '编译失败');
+        editorMsg = { kind: 'err', text: `编译失败: ${msg}` };
+        workspace.toast(`Pine 编译失败: ${msg}`, 'error');
+      } else {
+        editorMsg = { kind: 'ok', text: `已成功加载到图表: ${label}` };
+        workspace.toast(`已加载策略到图表: ${label}`, 'success');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      editorMsg = { kind: 'err', text: `运行异常: ${msg}` };
+      workspace.toast(`运行异常: ${msg}`, 'error');
+    }
+    render();
+  }
+
+  function jumpToTrade(trade: TradeRecord): void {
+    const cell = workspace.active;
+    if (cell.symbol !== 'BTC:BTCUSDT' && cell.symbol !== 'BTCUSDT') {
+      cell.setSymbol('BTC:BTCUSDT');
+    }
+    if (cell.timeframe !== '60') {
+      cell.setTimeframe('60');
+    }
+    const padBefore = 48 * 3_600_000;
+    const padAfter = 72 * 3_600_000;
+    window.setTimeout(() => {
+      workspace.chart.setVisibleRange({
+        from: trade.entryTime - padBefore,
+        to: Math.max(trade.exitTime, trade.entryTime) + padAfter,
+      });
+    }, 180);
+    workspace.toast(
+      `已定位交易 #${trade.id} (${trade.reason} ${fmtPct(trade.pnlPct)})`,
+      trade.pnlCash >= 0 ? 'success' : 'info'
+    );
+  }
+
+  function jumpToEra(symbol: string, timeframe: string, fromIso: string, toIso: string, label: string): void {
+    const cell = workspace.active;
+    cell.setSymbol(symbol);
+    cell.setTimeframe(timeframe);
+    const from = Date.parse(fromIso);
+    const to = Date.parse(toIso);
+    window.setTimeout(() => {
+      workspace.chart.setVisibleRange({ from, to });
+    }, 260);
+    workspace.toast(`已跳转到 ${label}`, 'info');
+  }
+
+  function exportWorkspaceJson(): void {
+    const state = workspace.getState();
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `macd-workspace-annotations-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    workspace.toast('已导出当前画线标注与工作区配置 JSON', 'success');
+  }
+
+  function importWorkspaceJson(): void {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        workspace.applyState(parsed);
+        workspace.toast('已成功恢复画线标注与工作区状态', 'success');
+      } catch (err) {
+        workspace.toast(`导入失败: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
+    };
+    input.click();
+  }
+
+  function renderStrategyCard(
+    key: 'ema21' | 'ema26',
+    title: string,
+    badge: string,
+    res: BacktestResult | null
+  ): string {
+    const isSel = selectedStrategyKey === key;
+    if (!res) {
+      return `<div class="tv-strategy-card"><div class="tv-card-title">${escapeHtml(title)}</div><div class="tv-info-line">正在基于全历史 1H/4H 数据计算回测...</div></div>`;
+    }
+    const retCls = res.returnPct >= 0 ? 'tv-pos' : 'tv-neg';
+    const pnlCls = res.netProfitCash >= 0 ? 'tv-pos' : 'tv-neg';
+    return `
+      <div class="tv-strategy-card ${isSel ? 'selected' : ''}" data-select-card="${key}">
+        <div class="tv-card-head">
+          <div class="tv-card-title">
+            <span>${escapeHtml(title)}</span>
+            <span class="tv-badge">${escapeHtml(badge)}</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="tv-btn-secondary" data-view-trades="${key}">交易明细 (${res.totalClosedTrades})</button>
+            <button class="tv-btn-primary" data-load-pine="${key}">加载到图表</button>
+          </div>
+        </div>
+        <div class="tv-kpi-row">
+          <div class="tv-kpi">
+            <span class="tv-kpi-label">净收益 (每单20k)</span>
+            <span class="tv-kpi-val ${pnlCls}">${fmtMoney(res.netProfitCash)}</span>
+          </div>
+          <div class="tv-kpi">
+            <span class="tv-kpi-label">累计收益率</span>
+            <span class="tv-kpi-val ${retCls}">${fmtPct(res.returnPct)}</span>
+          </div>
+          <div class="tv-kpi">
+            <span class="tv-kpi-label">胜率</span>
+            <span class="tv-kpi-val">${res.winRatePct.toFixed(1)}%</span>
+          </div>
+          <div class="tv-kpi">
+            <span class="tv-kpi-label">盈亏比 PF</span>
+            <span class="tv-kpi-val">${res.profitFactor.toFixed(2)}</span>
+          </div>
+          <div class="tv-kpi">
+            <span class="tv-kpi-label">最大回撤 (相对单仓)</span>
+            <span class="tv-kpi-val tv-neg">-${Math.round(res.maxDrawdownCash).toLocaleString()} (${res.maxDrawdownPct.toFixed(1)}%)</span>
+          </div>
+        </div>
+        <div class="tv-sparkline-wrap">${renderEquitySvg(res.equityCurve, res.params.initialCapital)}</div>
+      </div>
+    `;
+  }
+
+  function renderTesterTab(): string {
+    const testedBars = res21 ? `${res21.barsTested.toLocaleString()} 根 1H K线 (${fmtDateTime(res21.startMs).slice(0, 10)} ~ ${fmtDateTime(res21.endMs).slice(0, 10)})` : '加载中...';
+    return `
+      <div class="tv-controls-row">
+        <label class="tv-field">回测区间
+          <select id="bt-range">
+            <option value="all" ${dateRangePreset === 'all' ? 'selected' : ''}>全部 1H (2017–2026)</option>
+            <option value="3y" ${dateRangePreset === '3y' ? 'selected' : ''}>近 3 年</option>
+            <option value="1y" ${dateRangePreset === '1y' ? 'selected' : ''}>近 1 年</option>
+            <option value="6m" ${dateRangePreset === '6m' ? 'selected' : ''}>近 6 个月</option>
+          </select>
+        </label>
+        <label class="tv-field">出场 EMA
+          <input id="bt-ema-exit" type="number" min="10" max="200" value="${customParams.emaExit}" />
+        </label>
+        <label class="tv-field">延迟确认K线
+          <input id="bt-delay" type="number" min="1" max="100" value="${customParams.delayBars}" />
+        </label>
+        <label class="tv-field">4H DIF上限
+          <input id="bt-h4dif" type="number" step="100" value="${customParams.h4DifThreshold}" />
+        </label>
+        <label class="tv-field">止损偏移(点)
+          <input id="bt-sl" type="number" step="50" value="${customParams.stopLossOffset}" />
+        </label>
+        <button id="bt-rerun" class="tv-btn-primary">重新回测</button>
+        <span style="margin-left:auto;font-size:11px;color:#787B86;">样本: ${escapeHtml(testedBars)}</span>
+      </div>
+      <div class="tv-compare-grid">
+        ${renderStrategyCard('ema21', 'EMA 21 / 52 + MACD 线段突破', '原版 MACD.pine', res21)}
+        ${renderStrategyCard('ema26', 'EMA 26 / 52 + MACD 线段突破', '均线组对比', res26)}
+      </div>
+    `;
+  }
+
+  function renderTradesTab(): string {
+    const activeRes = selectedStrategyKey === 'ema21' ? res21 : res26;
+    const allTrades = activeRes ? [...activeRes.trades].reverse() : [];
+    const filtered = allTrades.filter((t) => {
+      if (tradeFilter === 'win') return t.pnlCash > 0;
+      if (tradeFilter === 'loss') return t.pnlCash <= 0;
+      return true;
+    });
+    const shown = filtered.slice(0, 300);
+
+    const rows = shown
+      .map(
+        (t) => `
+      <tr data-trade-id="${t.id}">
+        <td>#${t.id}</td>
+        <td>${fmtDateTime(t.entryTime)}</td>
+        <td>$${t.entryPrice.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}</td>
+        <td>${fmtDateTime(t.exitTime)}</td>
+        <td>$${t.exitPrice.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}</td>
+        <td>${t.qtyRatio === 0.5 ? '50%' : '100%'} · ${escapeHtml(t.reason)}</td>
+        <td class="${t.pnlPct >= 0 ? 'tv-pos' : 'tv-neg'}">${fmtPct(t.pnlPct)}</td>
+        <td class="${t.pnlCash >= 0 ? 'tv-pos' : 'tv-neg'}">${fmtMoney(t.pnlCash)}</td>
+      </tr>
+    `
+      )
+      .join('');
+
+    return `
+      <div class="tv-controls-row">
+        <label class="tv-field">查看策略
+          <select id="tr-strategy">
+            <option value="ema21" ${selectedStrategyKey === 'ema21' ? 'selected' : ''}>EMA 21 / 52 (原版)</option>
+            <option value="ema26" ${selectedStrategyKey === 'ema26' ? 'selected' : ''}>EMA 26 / 52 (均线组对比)</option>
+          </select>
+        </label>
+        <label class="tv-field">筛选
+          <select id="tr-filter">
+            <option value="all" ${tradeFilter === 'all' ? 'selected' : ''}>全部 (${allTrades.length})</option>
+            <option value="win" ${tradeFilter === 'win' ? 'selected' : ''}>仅盈利</option>
+            <option value="loss" ${tradeFilter === 'loss' ? 'selected' : ''}>仅亏损</option>
+          </select>
+        </label>
+        <span style="font-size:11px;color:#787B86;">点击任意交易行，图表将自动跳转到对应 1H K 线位置进行复盘（最多展示最近 300 笔）</span>
+      </div>
+      <table class="tv-table">
+        <thead>
+          <tr>
+            <th>编号</th>
+            <th>入场时间 (UTC)</th>
+            <th>入场价</th>
+            <th>出场时间 (UTC)</th>
+            <th>出场价</th>
+            <th>仓位 / 出场类型</th>
+            <th>收益率</th>
+            <th>净盈亏</th>
+          </tr>
+        </thead>
+        <tbody>${rows || '<tr><td colspan="8" style="color:#787B86;text-align:center;padding:16px;">暂无交易记录</td></tr>'}</tbody>
+      </table>
+    `;
+  }
+
+  function renderEditorTab(): string {
+    const presetOptions = STRATEGY_PRESETS.map(
+      (p) => `<option value="${p.id}" ${p.id === editorPresetId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`
+    ).join('');
+    return `
+      <div class="tv-editor-layout">
+        <div class="tv-controls-row" style="margin-bottom:0;padding-bottom:6px;">
+          <label class="tv-field">预设脚本
+            <select id="pine-preset">${presetOptions}</select>
+          </label>
+          <button id="pine-run" class="tv-btn-primary">编译并运行到图表</button>
+          <span class="tv-editor-msg ${editorMsg.kind}">${escapeHtml(editorMsg.text)}</span>
+        </div>
+        <textarea id="pine-source" class="tv-pine-textarea" spellcheck="false">${escapeHtml(editorCode)}</textarea>
+      </div>
+    `;
+  }
+
+  function renderDataTab(): string {
+    const btc1d = manifest?.btc.timeframes['1D'];
+    const btc4h = manifest?.btc.timeframes['240'];
+    const btc1h = manifest?.btc.timeframes['60'];
+    const nq1d = manifest?.nq.timeframes['1D'];
+    const nq1h = manifest?.nq.timeframes['60'];
+
+    return `
+      <div class="tv-info-grid">
+        <div class="tv-info-card">
+          <h4>BTC 全时间线仓库档案 + Binance 0延迟实时流</h4>
+          <div class="tv-info-line">创世区块: ${escapeHtml(manifest?.btc.genesisUtc ?? '2009-01-03T00:00:00Z')}（含早期无盘面日记录）</div>
+          <div class="tv-info-line">1D 日线: ${btc1d ? `${btc1d.bars.toLocaleString()} 根 (${btc1d.startUtc.slice(0, 10)} ~ ${btc1d.endUtc.slice(0, 10)})` : '已内置'}</div>
+          <div class="tv-info-line">4H K线: ${btc4h ? `${btc4h.bars.toLocaleString()} 根 (${btc4h.startUtc.slice(0, 10)} ~ ${btc4h.endUtc.slice(0, 10)})` : '已内置'}</div>
+          <div class="tv-info-line">1H K线: ${btc1h ? `${btc1h.bars.toLocaleString()} 根 (${btc1h.startUtc.slice(0, 10)} ~ ${btc1h.endUtc.slice(0, 10)})` : '已内置'}</div>
+          <div class="tv-era-buttons">
+            <button class="tv-btn-secondary" data-era="2010">2010–2012 早期</button>
+            <button class="tv-btn-secondary" data-era="2013">2013 牛市</button>
+            <button class="tv-btn-secondary" data-era="2017">2017 周期</button>
+            <button class="tv-btn-secondary" data-era="2021">2021 周期</button>
+            <button class="tv-btn-secondary" data-era="all-btc">BTC 全部日线 (2010–2026)</button>
+          </div>
+        </div>
+        <div class="tv-info-card">
+          <h4>NQ1! 纳指期货数据源说明 (CME NQ=F)</h4>
+          <div class="tv-info-line">1D 日线: ${nq1d ? `${nq1d.bars.toLocaleString()} 根 (${nq1d.startUtc.slice(0, 10)} ~ ${nq1d.endUtc.slice(0, 10)})` : '已内置'}</div>
+          <div class="tv-info-line">1H K线: ${nq1h ? `${nq1h.bars.toLocaleString()} 根 (${nq1h.startUtc.slice(0, 10)} ~ ${nq1h.endUtc.slice(0, 10)})` : '已内置'}</div>
+          <div class="tv-info-line" style="color:#f59e0b;margin-top:4px;">注：CME 原生实时 NQ 行情需付费授权，当前接入免费历史/延迟档；BTC 为 Binance 免费 0 延迟实时源。</div>
+          <div class="tv-era-buttons">
+            <button class="tv-btn-secondary" data-era="nq-1d">切到 CME:NQ1! 日线</button>
+            <button class="tv-btn-secondary" data-era="nq-1h">切到 CME:NQ1! 1H</button>
+            <button class="tv-btn-secondary" data-era="btc-1h">切回 BTC:BTCUSDT 1H</button>
+          </div>
+        </div>
+        <div class="tv-info-card">
+          <h4>画线标注 & 工作区备份</h4>
+          <div class="tv-info-line">左侧提供 79 种 TradingView 风格画线/测量/磁吸标注工具，自动保存在浏览器本地存储。</div>
+          <div class="tv-info-line">也可随时将当前画线、布局、指标参数导出为 JSON 备份或跨设备恢复：</div>
+          <div class="tv-era-buttons">
+            <button id="export-ws-json" class="tv-btn-primary">导出标注 JSON</button>
+            <button id="import-ws-json" class="tv-btn-secondary">导入标注 JSON</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function render(): void {
+    const dotCls = feedStatus.status === 'delayed' || feedStatus.status === 'offline' ? 'delayed' : '';
+    let bodyHtml = '';
+    if (activeTab === 'tester') bodyHtml = renderTesterTab();
+    else if (activeTab === 'trades') bodyHtml = renderTradesTab();
+    else if (activeTab === 'editor') bodyHtml = renderEditorTab();
+    else bodyHtml = renderDataTab();
+
+    container.classList.toggle('collapsed', collapsed);
+    container.innerHTML = `
+      <div class="tv-drawer-header">
+        <div class="tv-drawer-tabs">
+          <button class="tv-tab-btn ${activeTab === 'tester' ? 'active' : ''}" data-tab="tester">策略测试器 (EMA21 vs EMA26)</button>
+          <button class="tv-tab-btn ${activeTab === 'trades' ? 'active' : ''}" data-tab="trades">交易列表</button>
+          <button class="tv-tab-btn ${activeTab === 'editor' ? 'active' : ''}" data-tab="editor">Pine 编辑器</button>
+          <button class="tv-tab-btn ${activeTab === 'data' ? 'active' : ''}" data-tab="data">全历史数据 & 标注</button>
+        </div>
+        <div class="tv-drawer-header-right">
+          <span class="tv-status-pill" title="${escapeHtml(feedStatus.detail)}">
+            <span class="tv-status-dot ${dotCls}"></span>
+            <span>${escapeHtml(feedStatus.detail)}</span>
+          </span>
+          <button id="drawer-toggle-btn" class="tv-icon-btn" title="${collapsed ? '展开底部面板' : '折叠底部面板'}">
+            ${collapsed ? '▲ 展开' : '▼ 折叠'}
+          </button>
+        </div>
+      </div>
+      <div class="tv-drawer-body">${bodyHtml}</div>
+    `;
+
+    bindEvents();
+  }
+
+  function bindEvents(): void {
+    container.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.tab as DrawerTab;
+        if (collapsed) {
+          collapsed = false;
+          window.setTimeout(() => workspace.resize(), 30);
+        }
+        render();
+      });
+    });
+
+    container.querySelector('#drawer-toggle-btn')?.addEventListener('click', () => {
+      collapsed = !collapsed;
+      render();
+      window.setTimeout(() => workspace.resize(), 30);
+    });
+
+    if (activeTab === 'tester') {
+      const readControls = () => {
+        const rangeEl = container.querySelector<HTMLSelectElement>('#bt-range');
+        if (rangeEl) dateRangePreset = rangeEl.value as typeof dateRangePreset;
+        const exitEl = container.querySelector<HTMLInputElement>('#bt-ema-exit');
+        const delayEl = container.querySelector<HTMLInputElement>('#bt-delay');
+        const h4El = container.querySelector<HTMLInputElement>('#bt-h4dif');
+        const slEl = container.querySelector<HTMLInputElement>('#bt-sl');
+        if (exitEl) customParams.emaExit = Math.max(5, Number(exitEl.value) || 52);
+        if (delayEl) customParams.delayBars = Math.max(1, Number(delayEl.value) || 25);
+        if (h4El) customParams.h4DifThreshold = Number(h4El.value) || 1500;
+        if (slEl) customParams.stopLossOffset = Math.max(0, Number(slEl.value) || 300);
+      };
+
+      container.querySelector('#bt-rerun')?.addEventListener('click', () => {
+        readControls();
+        void refreshBacktest();
+      });
+      container.querySelector('#bt-range')?.addEventListener('change', () => {
+        readControls();
+        void refreshBacktest();
+      });
+
+      container.querySelectorAll<HTMLButtonElement>('[data-view-trades]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectedStrategyKey = btn.dataset.viewTrades as 'ema21' | 'ema26';
+          activeTab = 'trades';
+          render();
+        });
+      });
+
+      container.querySelectorAll<HTMLButtonElement>('[data-load-pine]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const key = btn.dataset.loadPine as 'ema21' | 'ema26';
+          selectedStrategyKey = key;
+          const preset = STRATEGY_PRESETS.find((p) => p.id === (key === 'ema21' ? 'ema21-52' : 'ema26-52'))!;
+          editorPresetId = preset.id;
+          editorCode = preset.code;
+          void applyPineToChart(preset.code, preset.shortName);
+        });
+      });
+    }
+
+    if (activeTab === 'trades') {
+      container.querySelector<HTMLSelectElement>('#tr-strategy')?.addEventListener('change', (e) => {
+        selectedStrategyKey = (e.target as HTMLSelectElement).value as 'ema21' | 'ema26';
+        render();
+      });
+      container.querySelector<HTMLSelectElement>('#tr-filter')?.addEventListener('change', (e) => {
+        tradeFilter = (e.target as HTMLSelectElement).value as typeof tradeFilter;
+        render();
+      });
+      container.querySelectorAll<HTMLTableRowElement>('tr[data-trade-id]').forEach((row) => {
+        row.addEventListener('click', () => {
+          const id = Number(row.dataset.tradeId);
+          const list = (selectedStrategyKey === 'ema21' ? res21 : res26)?.trades ?? [];
+          const found = list.find((t) => t.id === id);
+          if (found) jumpToTrade(found);
+        });
+      });
+    }
+
+    if (activeTab === 'editor') {
+      const textarea = container.querySelector<HTMLTextAreaElement>('#pine-source');
+      textarea?.addEventListener('input', () => {
+        editorCode = textarea.value;
+      });
+      container.querySelector<HTMLSelectElement>('#pine-preset')?.addEventListener('change', (e) => {
+        const id = (e.target as HTMLSelectElement).value;
+        const found = STRATEGY_PRESETS.find((p) => p.id === id);
+        if (found) {
+          editorPresetId = found.id;
+          editorCode = found.code;
+          render();
+        }
+      });
+      container.querySelector('#pine-run')?.addEventListener('click', () => {
+        if (textarea) editorCode = textarea.value;
+        const preset = STRATEGY_PRESETS.find((p) => p.id === editorPresetId);
+        void applyPineToChart(editorCode, preset?.shortName ?? '自定义 Pine 脚本');
+      });
+    }
+
+    if (activeTab === 'data') {
+      container.querySelectorAll<HTMLButtonElement>('[data-era]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const era = btn.dataset.era;
+          if (era === '2010') jumpToEra('BTC:BTCUSDT', '1D', '2010-08-18T00:00:00Z', '2012-12-31T00:00:00Z', 'BTC 2010–2012 早期');
+          else if (era === '2013') jumpToEra('BTC:BTCUSDT', '1D', '2013-01-01T00:00:00Z', '2014-06-01T00:00:00Z', 'BTC 2013 牛市');
+          else if (era === '2017') jumpToEra('BTC:BTCUSDT', '1D', '2017-01-01T00:00:00Z', '2018-06-01T00:00:00Z', 'BTC 2017 周期');
+          else if (era === '2021') jumpToEra('BTC:BTCUSDT', '1D', '2020-10-01T00:00:00Z', '2022-06-01T00:00:00Z', 'BTC 2021 周期');
+          else if (era === 'all-btc') jumpToEra('BTC:BTCUSDT', '1D', '2010-08-18T00:00:00Z', new Date().toISOString(), 'BTC 2010–至今 全部日线');
+          else if (era === 'nq-1d') jumpToEra('CME:NQ1!', '1D', '2018-01-01T00:00:00Z', new Date().toISOString(), 'CME NQ1! 日线');
+          else if (era === 'nq-1h') {
+            workspace.active.setSymbol('CME:NQ1!');
+            workspace.active.setTimeframe('60');
+            workspace.toast('已切换到 CME:NQ1! 1H', 'info');
+          } else if (era === 'btc-1h') {
+            workspace.active.setSymbol('BTC:BTCUSDT');
+            workspace.active.setTimeframe('60');
+            workspace.toast('已切回 BTC:BTCUSDT 1H (Binance 实时)', 'info');
+          }
+        });
+      });
+
+      container.querySelector('#export-ws-json')?.addEventListener('click', exportWorkspaceJson);
+      container.querySelector('#import-ws-json')?.addEventListener('click', importWorkspaceJson);
+    }
+  }
+
+  void loadManifest().then((m) => {
+    manifest = m;
+    render();
+  });
+
+  render();
+  void refreshBacktest();
+
+  return {
+    setFeedStatus(status: LiveFeedStatus, detail: string) {
+      feedStatus = { status, detail };
+      const pill = container.querySelector('.tv-status-pill');
+      if (pill) {
+        const dotCls = status === 'delayed' || status === 'offline' ? 'delayed' : '';
+        pill.setAttribute('title', detail);
+        pill.innerHTML = `<span class="tv-status-dot ${dotCls}"></span><span>${escapeHtml(detail)}</span>`;
+      }
+    },
+    refreshBacktest,
+  };
+}
