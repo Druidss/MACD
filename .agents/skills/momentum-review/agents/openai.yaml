@@ -1,0 +1,4 @@
+interface:
+  display_name: "多级别动能复盘"
+  short_description: "按作业与动能理论复核 BTC 和 NQ 多级别嵌套背离、V 反和模拟交割单"
+  default_prompt: "使用 $momentum-review 复核最新的多周期结构与回测。"

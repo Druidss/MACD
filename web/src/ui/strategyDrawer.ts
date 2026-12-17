@@ -141,7 +141,7 @@ export function mountStrategyDrawer(
     if (dateRangePreset === '6m') return now - 180 * 86_400_000;
     if (dateRangePreset === '1y') return now - 365 * 86_400_000;
     if (dateRangePreset === '3y') return now - 3 * 365 * 86_400_000;
-    return 0;
+    return Date.UTC(2022, 0, 1);
   }
 
   async function refreshBacktest(): Promise<void> {
@@ -310,7 +310,7 @@ export function mountStrategyDrawer(
       <div class="tv-controls-row">
         <label class="tv-field">回测区间
           <select id="bt-range">
-            <option value="all" ${dateRangePreset === 'all' ? 'selected' : ''}>全部 1H (2017–2026)</option>
+            <option value="all" ${dateRangePreset === 'all' ? 'selected' : ''}>2022 年起 · 1H</option>
             <option value="3y" ${dateRangePreset === '3y' ? 'selected' : ''}>近 3 年</option>
             <option value="1y" ${dateRangePreset === '1y' ? 'selected' : ''}>近 1 年</option>
             <option value="6m" ${dateRangePreset === '6m' ? 'selected' : ''}>近 6 个月</option>
@@ -329,6 +329,7 @@ export function mountStrategyDrawer(
           <input id="bt-sl" type="number" step="50" value="${customParams.stopLossOffset}" />
         </label>
         <button id="bt-rerun" class="tv-btn-primary">重新回测</button>
+        ${import.meta.env.DEV ? '<a class="tv-btn-secondary" target="_blank" rel="noopener" href="/momentum-review.html">BTC / NQ 嵌套背离回放与交割单</a>' : ''}
         <span style="margin-left:auto;font-size:11px;color:#787B86;">样本: ${escapeHtml(testedBars)}</span>
       </div>
       <div class="tv-compare-grid">

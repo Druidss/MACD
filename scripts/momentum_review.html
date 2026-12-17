@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多级别动能 · 模拟交割单</title>
+<style>
+:root{color-scheme:dark;--bg:#0e151d;--pane:#141f2b;--line:#283949;--ink:#e7edf3;--dim:#a1b3c5;--up:#45d5ad;--down:#ff8381;--warm:#f6bf66;--blue:#77b2ff}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px clamp(12px,3vw,48px) 48px;max-width:1550px;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:0}h1{font-size:23px}h2{font-size:16px}
+header,.row,.tabs,.legend{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+header{padding-bottom:14px;border-bottom:1px solid var(--line);margin-bottom:18px}
+small,.muted,.legend,#values{font-size:13px;color:var(--dim)}
+button,select{font:inherit;max-width:100%;padding:6px 12px;border:1px solid #3a5168;border-radius:5px;background:#1a2938;color:inherit;cursor:pointer}
+button:disabled,select:disabled{opacity:.45;cursor:default}
+button:hover:enabled,select:hover:enabled{border-color:var(--up)}
+button[aria-pressed=true]{color:var(--up);background:#193735;border-color:#349780}
+.up{color:var(--up)}.down{color:var(--down)}
+.panel{background:var(--pane);border:1px solid var(--line);border-radius:8px;margin-top:14px}
+.pad{padding:14px 18px}
+.divider{border-bottom:1px solid var(--line)}
+.facts{display:flex;gap:10px 24px;flex-wrap:wrap;margin-top:14px}
+.facts span{display:block;color:var(--dim);font-size:12px}
+.facts b{font-weight:550}
+.tabs{gap:6px}
+.legend b{font-weight:500;white-space:nowrap}
+#values{min-height:24px;margin-top:10px}
+.scroll{overflow:auto}
+svg{display:block;width:100%;min-width:780px;touch-action:pan-x pan-y;cursor:crosshair}
+#proof{margin:12px 0 0;padding-left:22px;border-left:1px solid #3a5168;list-style-type:circle}
+#proof li{padding-left:4px;overflow-wrap:anywhere}
+#proof li::marker{color:var(--up)}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:13px}
+th,td{padding:9px 14px;text-align:right;border-top:1px solid var(--line)}
+th{text-align:right;background:#192838;position:sticky;top:0;font-weight:500;color:var(--dim)}
+td:last-child,th:last-child{text-align:left}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:#1a2a3a}
+tr[aria-current=true]{background:#1a3639;box-shadow:inset 3px 0 var(--up)}
+td button{font:inherit;padding:1px 5px;background:none;border-color:transparent;color:var(--blue)}
+.empty{text-align:center;padding:56px 10px;color:var(--dim)}
+@media(max-width:680px){h1{font-size:20px}body{padding-top:12px}.pad{padding:12px}.row{align-items:flex-start}.facts{gap:8px 14px}button,select{padding:6px 8px}#pick{width:100%}}
+</style>
+<header>
+  <div><h1>多级别动能 <small>模拟交割单 / UTC</small></h1><p id="range" class="muted"></p></div>
+  <select id="group" aria-label="品种与回测组"></select>
+</header>
+<div id="empty" class="panel empty" hidden></div>
+<main hidden>
+  <div class="row">
+    <div class="tabs">
+      <select id="pick" aria-label="按开仓时间选取交易"></select>
+      <button id="prev">上一笔</button><button id="next">下一笔</button>
+    </div>
+    <a class="muted" href="#ledger">查看明细 ↓</a>
+  </div>
+  <section class="panel">
+    <div class="pad divider">
+      <div class="row"><h2 id="path"></h2><strong id="result"></strong></div>
+      <div class="facts" id="facts"></div>
+    </div>
+    <div class="pad">
+      <div class="row">
+        <div id="layers" class="tabs" aria-label="图表级别"></div>
+        <div class="legend">
+          <b style="color:var(--warm)">━ EMA21</b><b style="color:var(--blue)">━ EMA52</b>
+          <b style="color:#e3eaf5">━ DIF</b><b style="color:#c49bff">━ DEA</b>
+          <span>柱高 = DIF − DEA</span>
+        </div>
+      </div>
+      <div id="values"></div>
+    </div>
+    <div class="scroll"><svg id="plot" viewBox="0 0 1080 440" role="img"></svg></div>
+    <div id="nochart" class="empty" hidden>此级别没有可用 K 线。</div>
+    <div class="pad"><h2>嵌套依据</h2><ol id="proof"></ol></div>
+  </section>
+  <section class="panel" id="ledger">
+    <div class="pad row"><h2 id="ledgerTitle">逐笔成交</h2><span class="muted">选择一行查看对应图表。涨跌幅已按交易方向调整，未扣成本。</span></div>
+    <div class="scroll" id="rows" style="max-height:460px">
+      <table>
+        <thead><tr><th>编号</th><th>方向</th><th>开仓时间</th><th>开仓价</th><th>初始止损</th><th>平仓时间</th><th>平仓价</th><th>涨跌幅</th><th>离场原因</th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script type="application/json" id="archive">__DATA__</script>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const raw = $('archive').textContent.trim()
+const groups = raw.startsWith('_') ? [] : JSON.parse(raw)
+const number = new Intl.NumberFormat('en-US', {maximumFractionDigits:4})
+const fmt = value => Number.isFinite(value) ? number.format(value) : '—'
+const pct = value => Number.isFinite(value) ? (value>0?'+':'')+value.toFixed(2)+'%' : '—'
+const side = t => t.side===1 ? '做多' : '做空'
+const tone = n => n>0 ? 'up' : n<0 ? 'down' : ''
+const shortTime = time => time.replace('T',' ').replace(/Z$/,'').replace(/(\d\d:\d\d):00$/,'$1')
+function add(parent,tag,text,cls=''){
+  const el=document.createElement(tag)
+  el.textContent=text
+  el.className=cls
+  parent.append(el)
+  return el
+}
+let trades=[], selected=0, layer=0
+
+function chooseGroup(){
+  const g=groups[$('group').selectedIndex]
+  trades=g?.trades ?? []
+  $('range').textContent=g ? g.from+' 至 '+g.to+'　·　'+trades.length+(trades[0]?.blocked?' 次拦截':' 笔交易') : ''
+  $('empty').hidden=!!trades.length
+  $('empty').textContent=g ? '该回测组在所示区间内没有成交。' : '暂无回测数据。请先生成回放文件。'
+  $('group').disabled=!g
+  document.querySelector('main').hidden=!trades.length
+  $('orders').replaceChildren()
+  $('pick').replaceChildren()
+  if(!trades.length) return
+  const blocked=trades[0].blocked
+  $('ledgerTitle').textContent=blocked?'被拦截的候选 · 未成交':'逐笔成交'
+  const heads=document.querySelectorAll('thead th')
+  heads[2].textContent=blocked?'信号时间':'开仓时间'
+  heads[3].textContent=blocked?'信号收盘价':'开仓价'
+  heads[8].textContent=blocked?'拦截原因':'离场原因'
+  for(let i=trades.length-1;i>=0;i--){
+    const t=trades[i], tr=$('orders').insertRow()
+    $('pick').add(new Option('#'+(i+1)+'　'+side(t)+'　'+shortTime(t.entry),i))
+    add(tr.insertCell(),'button','#'+(i+1))
+    add(tr,'td',side(t),tone(t.side))
+    for(const text of [t.entry,fmt(t.buy),fmt(t.stop),t.exit||'持仓中',fmt(t.sell)]) add(tr,'td',text)
+    add(tr,'td',pct(t.pct),tone(t.pct))
+    add(tr,'td',t.exit||blocked?t.reason:'—')
+    tr.onclick=()=>{
+      choose(i)
+      $('pick').scrollIntoView({block:'start'})
+    }
+  }
+  layer=0
+  choose(trades.length-1)
+}
+function choose(i){
+  selected=i
+  const t=trades[i]
+  $('pick').value=String(i)
+  $('prev').disabled=i===0
+  $('next').disabled=i===trades.length-1
+  $('path').textContent=side(t)+'　'+t.path
+  $('result').textContent=t.blocked?'未成交 · '+t.reason:t.exit ? pct(t.pct)+'　'+t.reason : '持仓中'
+  $('result').className=tone(t.pct)
+  $('facts').replaceChildren()
+  for(const [name,value] of t.blocked ? [['环境',t.zero],['拦截时间',t.signal],['收盘价',fmt(t.buy)]] : [
+    ['归零轴',t.zero],['信号时间',t.signal],['开仓时间',t.entry],['开仓价',fmt(t.buy)],
+    ['初始止损',fmt(t.stop)],['平仓时间',t.exit||'—'],['平仓价',fmt(t.sell)]
+  ]){
+    const div=add($('facts'),'div','')
+    add(div,'span',name)
+    add(div,'b',value)
+  }
+  $('proof').replaceChildren()
+  for(const text of t.evidence) add($('proof'),'li',text)
+  if(!t.evidence.length) add($('proof'),'li','该笔未记录嵌套依据。','muted')
+  $('orders').querySelector('[aria-current]')?.removeAttribute('aria-current')
+  const row=$('orders').rows[trades.length-i-1]
+  row.setAttribute('aria-current','true')
+  const box=$('rows')
+  const delta=row.getBoundingClientRect().top-box.getBoundingClientRect().top
+  if(delta<42 || delta+row.offsetHeight>box.clientHeight) box.scrollTop+=delta-box.clientHeight/2
+  $('layers').replaceChildren()
+  t.charts.forEach((chart,j)=>{
+    add($('layers'),'button',chart.name).onclick=()=>draw(j)
+  })
+  draw(t.charts[layer]?layer:0)
+}
+
+function draw(j){
+  layer=j
+  const chart=trades[selected].charts[j]
+  const svg=$('plot')
+  Array.from($('layers').children).forEach((el,k)=>el.setAttribute('aria-pressed',j===k))
+  svg.replaceChildren()
+  svg.onpointermove=svg.onpointerleave=null
+  svg.style.display=chart?.bars.length?'block':'none'
+  $('nochart').hidden=!!chart?.bars.length
+  $('values').textContent=''
+  if(!chart?.bars.length) return
+  svg.setAttribute('aria-label',chart.name+' 价格与 MACD')
+  function shape(tag,attrs,text){
+    const node=document.createElementNS(svg.namespaceURI,tag)
+    for(const [key,val] of Object.entries(attrs)) node.setAttribute(key,val)
+    if(text!==undefined) node.textContent=text
+    svg.append(node)
+    return node
+  }
+  function line(x1,y1,x2,y2,stroke,width=1){
+    return shape('line',{x1,y1,x2,y2,stroke,'stroke-width':width})
+  }
+  function label(x,y,text,fill='#a1b3c5',anchor='middle'){
+    return shape('text',{x,y,fill,'font-size':13,'text-anchor':anchor},text)
+  }
+  const bars=chart.bars, n=bars.length, step=964/n
+  const marks=chart.marks.filter(([i,,price])=>i>=0 && i<n && Number.isFinite(price))
+  const hist=b=>b[7]-b[8]
+  const prices=bars.flatMap(b=>b.slice(1,7)).filter(Number.isFinite).concat(marks.map(m=>m[2]))
+  const lo=Math.min(...prices), hi=Math.max(...prices)
+  const spread=hi-lo || Math.abs(lo)*0.001 || 1
+  const bottom=lo-spread*0.04, range=spread*1.08
+  const amp=Math.max(...bars.flatMap(b=>[b[7],b[8],hist(b)]).map(Math.abs)) || 1
+  const x=i=>18+step*(i+.5), y=p=>252-207*(p-bottom)/range, m=v=>343-59*v/amp
+  const up='var(--up)',down='var(--down)',grid='var(--line)'
+  for(let k=0;k<=4;k++){
+    const p=bottom+k*range/4
+    line(18,y(p),982,y(p),grid)
+    label(1073,y(p)+4,fmt(p),undefined,'end')
+  }
+  for(const v of [-amp,0,amp]){
+    line(18,m(v),982,m(v),v===0?'#687a90':grid)
+    label(1073,m(v)+4,fmt(v),undefined,'end')
+  }
+  const ticks=Math.min(n,6)
+  for(let k=0;k<ticks;k++){
+    const i=ticks===1?0:Math.round((n-1)*k/(ticks-1))
+    line(x(i),45,x(i),404,grid)
+    label(Math.min(915,Math.max(80,x(i))),429,shortTime(bars[i][0]).slice(0,16))
+  }
+  bars.forEach((b,i)=>{
+    const [,o,h,l,c]=b, color=c>=o?up:down, width=Math.min(12,step*.68)
+    line(x(i),y(l),x(i),y(h),color)
+    line(x(i),y(o),x(i),o===c?y(o)+1:y(c),color,width)
+    line(x(i),m(0),x(i),m(hist(b)),hist(b)>=0?up:down,width).setAttribute('opacity',.68)
+  })
+  for(const [col,scale,stroke] of [[5,y,'var(--warm)'],[6,y,'var(--blue)'],[7,m,'#e3eaf5'],[8,m,'#c49bff']]){
+    let path='',start=true
+    bars.forEach((b,i)=>{
+      if(!Number.isFinite(b[col])) {start=true;return}
+      path+=(start?'M':'L')+x(i)+' '+scale(b[col])
+      start=false
+    })
+    shape('path',{d:path,stroke,fill:'none','stroke-width':1.7})
+  }
+  const occupied=[]
+  for(const [i,name,price] of [...marks].sort((a,b)=>a[0]-b[0])){
+    const a=x(i), b=y(price), target=Math.max(42,Math.min(954,a))
+    let lane=occupied.findIndex(right=>right<target-26)
+    if(lane===-1) lane=occupied.length
+    occupied[lane]=target+26
+    const top=15+lane*17
+    line(a,top+3,a,b,'#9babbc').setAttribute('stroke-dasharray','3 4')
+    shape('circle',{cx:a,cy:b,r:4.5,stroke:'#101722',fill:'#fff'})
+    label(target,top,name,'#fff')
+  }
+  const cursor=line(0,42,0,405,'#afc4db')
+  cursor.setAttribute('opacity',0)
+  function inspect(i){
+    const b=bars[i]
+    $('values').textContent=shortTime(b[0])+'　'+['开','高','低','收','EMA21','EMA52','DIF','DEA']
+      .map((key,k)=>key+' '+fmt(b[k+1])).join('　')+'　柱 '+fmt(hist(b))
+  }
+  const focus=marks.find(mark=>mark[1]==='开'||mark[1]==='拦截')?.[0] ?? marks.at(-1)?.[0] ?? n-1
+  inspect(focus)
+  svg.onpointermove=event=>{
+    const rect=svg.getBoundingClientRect()
+    const i=Math.max(0,Math.min(n-1,Math.floor(((event.clientX-rect.left)*1080/rect.width-18)/step)))
+    cursor.setAttribute('x1',x(i))
+    cursor.setAttribute('x2',x(i))
+    cursor.setAttribute('opacity',.6)
+    inspect(i)
+  }
+  svg.onpointerleave=()=>{
+    cursor.setAttribute('opacity',0)
+    inspect(focus)
+  }
+}
+$('group').onchange=chooseGroup
+$('pick').onchange=()=>choose(Number($('pick').value))
+$('prev').onclick=()=>choose(selected-1)
+$('next').onclick=()=>choose(selected+1)
+groups.forEach((g,i)=>$('group').add(new Option(g.name+'　'+g.trades.length+' 笔',i)))
+$('group').selectedIndex=Math.max(0,groups.findIndex(g=>g.trades.length))
+chooseGroup()
+</script>
+</html>
