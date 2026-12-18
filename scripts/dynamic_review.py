@@ -1,10 +1,15 @@
 """Dynamic main-level review for BTC and NQ.
 
-Renders the judged trade list (REVIEW) for the framework in
-docs/momentum/README.md into output/momentum/review.html. The windows are a
-reviewer's reading; inside each window the MACD units, single-interval
-divergences and nested children are located from data.
-All times are UTC milliseconds.
+Applies the framework in docs/momentum/README.md and writes
+output/momentum/review.html.
+
+Every entry and exit is a two-layer structure: a single-interval divergence at
+a first-generation child of the main level, nested by a divergence of the
+single level's own child whose two cycles both sit inside the single's U2
+wave. Form 1 opens at a main level's first zero-axis return (short under
+water, long above water). Each structural exit reverses into form 2. A close
+beyond the entry wave's extreme, or a failed single, ends the chain until the
+next form 1 setup. All times are UTC milliseconds.
 """
 
 import gzip
@@ -13,7 +18,7 @@ import math
 import time
 import urllib.parse
 import urllib.request
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,14 +30,23 @@ CACHE = ROOT / "output/momentum/data"
 OUT = ROOT / "output/momentum/review.html"
 MIN = 60_000
 HOUR = 60 * MIN
+DAY = 24 * HOUR
 NY = ZoneInfo("America/New_York")
 START = int(datetime(2025, 1, 1, tzinfo=UTC).timestamp() * 1000)
 NOW = int(time.time() * 1000)
 
-BAND, WIDEN, DEPART = 0.25, 0.12, 1.6
-UNIT = 1.6  # a reference unit (U1) must leave the band by this multiple
-OPEN = 1.25  # any unit, including a weak U2, opens once DIF leaves this multiple
-CHILD = (1.5, 12)  # first-generation child ratio range
+MAINS = (720, 960, 1440, 1920, 2880, 4320, 5760, 11520)
+BAND, WIDEN = 0.25, 0.12
+DEPART = 1.6  # a DEA must leave the band by this multiple before a return counts
+DEPART_SLOW = 1.25  # 3D and longer move less relative to their wider band
+UNIT = 1.6  # a reference cycle (U1) must leave the band by this multiple
+OPEN = 1.25  # a cycle opens once DIF leaves the band by this multiple
+APPROACH = 2.5  # main DEA counts as near zero within this multiple of the band
+CHILD = (2, 12)  # single-divergence level inside the main level
+NEST = (2, 16)  # nested level inside the single-divergence level
+EQUAL, WEAK = 0.003, 0.7  # inner double top/bottom: within 0.3%, DIF at most 70%
+NEAR = 0.01  # inner U2 extreme within 1% of the single's U2 extreme
+PIVOT = {"BTC": 0.03, "NQ": 0.015}
 
 
 def label(m):
@@ -174,6 +188,39 @@ def day_bars(rows, k):
     return out
 
 
+def zigzag(rows, th):
+    """Swing highs (+1) and lows (-1) that reverse by at least th, plus the open swing."""
+    piv, d = [], 0
+    hi_t, hi, lo_t, lo = rows[0][0], rows[0][2], rows[0][0], rows[0][3]
+    for t, o, h, l, c, *_ in rows[1:]:
+        if d == 0:
+            if h > hi:
+                hi_t, hi = t, h
+            if l < lo:
+                lo_t, lo = t, l
+            if hi >= lo * (1 + th) and lo_t < hi_t:
+                d = 1
+                piv.append((-1, lo_t))
+            elif lo <= hi * (1 - th) and hi_t < lo_t:
+                d = -1
+                piv.append((1, hi_t))
+        elif d == 1:
+            if h > hi:
+                hi_t, hi = t, h
+            elif l <= hi * (1 - th):
+                piv.append((1, hi_t))
+                d, lo_t, lo = -1, t, l
+        else:
+            if l < lo:
+                lo_t, lo = t, l
+            elif h >= lo * (1 + th):
+                piv.append((-1, lo_t))
+                d, hi_t, hi = 1, t, h
+    if d:
+        piv.append((1, hi_t) if d > 0 else (-1, lo_t))
+    return piv
+
+
 # ------------------------------------------------------------ structure
 
 def ema(last, x, n):
@@ -183,6 +230,7 @@ def ema(last, x, n):
 class Level:
     def __init__(self, minutes, bars):
         self.m, self.span, self.bars = minutes, minutes * MIN, bars
+        self.depart = DEPART_SLOW if minutes >= 4320 else DEPART
         self.close_t = [b[5] for b in bars]
         self.dif, self.dea, self.band, self.seg = [], [], [], []
         self.events, self.zeros = [], []
@@ -212,7 +260,7 @@ class Level:
                 returns, first, reset, unit, cur = 0, None, None, None, None
             s = seg
             self.seg.append(s)
-            if s * dea > DEPART * b:
+            if s * dea > self.depart * b:
                 if not far or zone_prev:
                     origin = t
                 far = armed = True
@@ -244,209 +292,350 @@ class Level:
         return bisect_right(self.close_t, t) - 1
 
 
-def live(ev, t):
-    return ev["invalid"] is None or ev["invalid"] > t
+def ok(e, t):
+    return e["invalid"] is None or e["invalid"] > t
 
 
-def ms(day):
-    return int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000)
+def hump(L, s, i):
+    lo = hi = i
+    while lo > 41 and s * L.dif[lo - 1] > 0:
+        lo -= 1
+    while hi + 1 < len(L.bars) and s * L.dif[hi + 1] > 0:
+        hi += 1
+    return lo, hi
 
 
-# ------------------------------------------------------------- judged list
-# The windows below are a reviewer's reading of the charts, not rules.
-# For each window the script finds the largest first-generation child that
-# shows a single-interval divergence, then the largest nested child inside
-# its U2. kind 1 = reaction off the main level's first zero-axis return,
-# kind 2 = internal opposite divergence running to the re-return / cross,
-# kind 0 = vetoed by a longer level's opposite single, kind -1 = no single.
-
-REVIEW = [
-    dict(market="BTC", kind=1, main=720, side=-1, entry=("2025-03-20", "2025-03-27"), exit=("2025-04-05", "2025-04-10"),
-         note="12h 自 2 月下杀后第一次水下回轴；反抽的单间在 1h（12h 的次三），嵌套 30m。"),
-    dict(market="BTC", kind=2, main=720, side=1, entry=("2025-04-05", "2025-04-10"), exit="zero",
-         note="反抽空的离场点同时是 12h 内部的底背离，按形态二做到 12h 再次回轴 / 穿零轴。"),
-    dict(market="BTC", kind=-1, main=1920, side=1, entry=("2025-06-19", "2025-06-24"),
-         note="32h 与 1D 第一次水上回轴，但 98.2k 回踩在 90m–16h 各级 DIF 都强于前一圈，没有单间，框架不做；随后涨到 123k，属于漏掉的 V 型。"),
-    dict(market="BTC", kind=0, main=960, side=1, entry=("2025-10-10", "2025-10-18"), veto=([1440, 2880], "2025-09-25", "2025-10-12"),
-         note="16h 第一次水上回轴，但 1D / 2D 在 126k 已出顶背离，长级别反向单间否定顺势回轴的多单。随后 BTC 跌到 80.6k。"),
-    dict(market="BTC", kind=1, main=1440, side=-1, entry=("2025-12-05", "2025-12-11"), exit=("2025-12-15", "2025-12-20"),
-         note="1D 第一次水下回轴，94.6k 反抽见单间；只做到 1D 内部第一个反向嵌套。"),
-    dict(market="BTC", kind=1, main=2880, side=-1, entry=("2026-01-12", "2026-01-17"), exit=("2026-02-03", "2026-02-09"),
-         note="口述例一：2D 水下第一次归零轴，做反抽空。口述为 12h 单间、12h–90m 嵌套；按 12/26/9 计算，12h 的 U2 DIF 峰值略高于 U1，严格比较下最大的合格单间是 6h，嵌套 30m。"),
-    dict(market="BTC", kind=2, main=2880, side=1, entry=("2026-02-04", "2026-02-09"), exit="zero",
-         note="60k 的底背离是 2D 第一次回轴后的内部背离，做到 2D 再次回轴。"),
-    dict(market="BTC", kind=1, main=5760, side=-1, entry=("2026-05-04", "2026-05-09"), exit=("2026-06-24", "2026-07-05"),
-         note="口述例二：4D 水下第一次回轴，2D 无单间，16h 出单间（次二），内部嵌套一级后做空。口述嵌套为 4h，数据中最大的合格嵌套是 8h。离场：口述为 8 月 32h 单间 + 32h–4h 嵌套；数据里 57.8k 的底背离在 6 月底–7 月初完成（2D 单间 + 嵌套），8 月 62.3k 只是更高的低点。"),
-    dict(market="BTC", kind=2, main=5760, side=1, entry=("2026-06-24", "2026-07-05"), exit=("2026-09-18", "2026-10-04"),
-         note="32h 单间 + 嵌套推动 32h 归零轴并穿零，价格传递到 4D / 8D；做到 8D 的反抽位置。"),
-    dict(market="BTC", kind=1, main=11520, side=-1, entry=("2026-09-18", "2026-10-04"), exit=("2026-12-02", "2026-12-08"),
-         note="口述例三：8D 水下反抽；8D 的 DEA 未进入零轴带，按人工判读视作第一次回轴。内部由 16h 背离推动，次四 V 反当作 32h 使用。"),
-    dict(market="NQ", kind=-1, main=960, side=-1, entry=("2025-03-24", "2025-03-28"),
-         note="16h 第一次水下回轴，20.5k 反抽的 DIF 强于前一圈，没有单间，框架不做；随后关税暴跌到 16.5k。"),
-    dict(market="NQ", kind=-1, main=1440, side=1, entry=("2025-04-04", "2025-04-10"),
-         note="16.5k 是 V 型底，2h–16h 的 U2 都强于 U1，没有底背离，形态二不成立。"),
-    dict(market="NQ", kind=-1, main=960, side=1, entry=("2025-06-17", "2025-06-24"),
-         note="16h 第一次水上回轴，21.4k 回踩的 DIF 强于前一圈，没有单间。"),
-    dict(market="NQ", kind=-1, main=2880, side=1, entry=("2025-11-17", "2025-11-25"),
-         note="2D 第一次水上回轴，23.9k 回踩在 3h–16h 都是 U2 更强，没有单间。"),
-    dict(market="NQ", kind=1, main=1440, side=1, entry=("2025-08-18", "2025-09-04"), exit=("2025-10-06", "2025-10-31"),
-         note="1D 第一次水上回轴。"),
-    dict(market="NQ", kind=1, main=720, side=1, entry=("2026-06-05", "2026-06-12"), exit=("2026-06-13", "2026-06-25"),
-         note="12h 第一次水上回轴；更大的 1D、2D 此时为再次回轴，只给背景。"),
-    dict(market="NQ", kind=1, main=720, side=1, entry=("2026-08-19", "2026-08-27"), exit=("2026-09-20", "2026-10-08"),
-         note="12h 第一次水上回轴。"),
-    dict(market="NQ", kind=1, main=720, side=-1, entry=("2026-12-01", "2026-12-05"), exit=("2026-12-09", "2026-12-14"),
-         note="12h 第一次水下回轴，反抽 27.8k 见单间。"),
-]
-
-
-def loose_event(L, side, a, b):
-    """Plain two-unit divergence around the price extreme of [a, b].
-
-    Fallback for weak or lagging U2s the strict scanner rejects: units are DIF
-    humps beyond the band, U1 is the previous hump, and U2 is read as the DIF
-    at the price extreme itself.
-    """
+def cycle_divs(L, side, a, b, tol=0.0, weak=1.0):
+    """Divergences whose U2 extreme falls in [a, b], with cycles split at DIF
+    zero crossings. Complements Level.events for weak or lagging U2 waves.
+    tol > 0 also accepts a double top or bottom that misses the first extreme
+    by at most tol, if its DIF is at most weak times the first cycle's."""
     s = -side
-    idx = [i for i in range(len(L.bars)) if a <= L.bars[i][5] <= b and i > 35]
-    if not idx:
-        return None
-    px = lambda i: L.bars[i][2] if s > 0 else L.bars[i][3]
-    i2 = max(idx, key=lambda i: s * px(i))
+    n = len(L.bars)
+    ia, ib = max(L.at(a - 1) + 1, 42), min(L.at(b), n - 2)
+    if ia > ib:
+        return []
+    px = (lambda i: L.bars[i][2]) if s > 0 else (lambda i: L.bars[i][3])
     p = lambda i: s * L.dif[i]
-    lo2 = hi2 = i2
-    while lo2 > 0 and p(lo2 - 1) > 0:
-        lo2 -= 1
-    while hi2 + 1 < len(L.bars) and p(hi2 + 1) > 0:
-        hi2 += 1
-    if p(i2) <= 0 and lo2 == hi2:
-        return None
-    u2 = range(lo2, hi2 + 1)
-    j = lo2 - 1
-    while j > 0 and p(j) <= L.band[j]:
-        j -= 1
-    reset = L.bars[j + 1][5]
-    k = j
-    while k > 0 and p(k - 1) > L.band[k - 1]:
-        k -= 1
-    if j <= 0 or i2 - k > 400:
-        return None
-    u1 = range(k, j + 1)
-    pw1, pw2 = max(p(i) for i in u1), p(i2)
-    pr1 = max(u1, key=lambda i: s * px(i))
-    if s * px(i2) < s * px(pr1) * (1 - 0.002 * s) or pw2 >= pw1:
-        return None
-    c = i2
-    while c + 1 < len(L.bars) and (p(c + 1) >= p(c) or c < i2):
-        c += 1
-    c = min(c + 1, len(L.bars) - 1)
-    pt = lambda r: max(r, key=p)
-    return {
-        "side": side, "m": L.m, "loose": True, "invalid": None, "reset": reset, "confirm": L.bars[c][5],
-        "u1": {"start": L.bars[k][0], "price": px(pr1), "power": pw1, "pt": L.bars[pt(u1)][0], "at": L.bars[pr1][0]},
-        "u2": {"start": L.bars[lo2][0], "price": px(i2), "power": pw2, "pt": L.bars[i2][0], "at": L.bars[i2][0]},
-    }
+    cands, i = [], ia
+    while i > 42 and p(i - 1) > 0:
+        i -= 1
+    while i <= ib:
+        if p(i) <= 0:
+            i += 1
+            continue
+        lo2 = hi2 = i
+        while hi2 + 1 < n and p(hi2 + 1) > 0:
+            hi2 += 1
+        i = hi2 + 1
+        idx = range(max(lo2, ia), min(hi2, ib) + 1)
+        if len(idx):
+            cands.append((lo2, max(idx, key=lambda q: s * px(q))))
+    w = max(range(ia, ib + 1), key=lambda q: s * px(q))
+    if p(w) <= 0:
+        cands.append((w, w))
+    out = []
+    for lo2, i2 in cands:
+        pw2 = max(p(q) for q in range(lo2, i2 + 1))
+        j = lo2 - 1
+        while j > 42 and p(j) <= L.band[j]:
+            j -= 1
+        if j <= 42:
+            continue
+        k = j
+        while k > 42 and p(k - 1) > L.band[k - 1]:
+            k -= 1
+        a1, b1 = hump(L, s, j)
+        if i2 - a1 > 400:
+            continue
+        pw1 = max(p(q) for q in range(a1, b1 + 1))
+        i1 = max(range(a1, b1 + 1), key=lambda q: s * px(q))
+        p1, p2 = px(i1), px(i2)
+        new = s * p2 > s * p1
+        if not (pw2 < pw1 and (new or (s * p2 >= s * p1 - tol * p1 and pw2 <= weak * pw1))):
+            continue
+        c = i2
+        while c + 1 < n and p(c + 1) >= p(c):
+            c += 1
+        c = min(c + 1, n - 1)
+        if max(p(q) for q in range(i2, c + 1)) >= pw1:
+            continue
+        inv, q = None, c
+        while q + 1 < n and p(q + 1) > 0:
+            q += 1
+            if p(q) >= pw1:
+                inv = L.bars[q][5]
+                break
+        out.append({"side": side, "m": L.m, "loose": True, "double": not new, "invalid": inv,
+                    "reset": L.bars[j + 1][5], "confirm": L.bars[c][5],
+                    "u1": {"start": L.bars[k][0], "price": p1, "power": pw1, "at": L.bars[i1][0],
+                           "pt": L.bars[max(range(a1, b1 + 1), key=p)][0]},
+                    "u2": {"start": L.bars[lo2][0], "price": p2, "power": pw2, "at": L.bars[i2][0],
+                           "pt": L.bars[max(range(lo2, i2 + 1), key=p)][0]}})
+    return out
+
+
+def u2_end(L, ev):
+    """Close time at which the single's U2 wave falls back into the band."""
+    s, n = -ev["side"], len(L.bars)
+    i = min(L.at(ev["u2"]["at"]) + 1, n - 1)
+    while i < n - 1 and s * L.dif[i] > L.band[i]:
+        i += 1
+    return max(L.bars[i][5], ev["confirm"])
 
 
 class Market:
-    def __init__(self, name, base, levels):
-        self.name, self.base, self.levels = name, base, levels
+    def __init__(self, name, base, levels, singles):
+        self.name, self.base, self.levels, self.singles = name, base, levels, singles
         self.base_t = [r[0] for r in base]
+        self.mains = [m for m in MAINS if m in levels]
+        self._idx = {}
 
     def fill(self, t):
-        i = bisect_right(self.base_t, t - 1)
+        i = bisect_left(self.base_t, t)
         return (self.base[i][0], self.base[i][1]) if i < len(self.base) else (None, None)
 
+    def events(self, L, side, a, b):
+        key = (L.m, side)
+        if key not in self._idx:
+            lst = sorted((e for e in L.events if e["side"] == side), key=lambda e: e["confirm"])
+            self._idx[key] = ([e["confirm"] for e in lst], lst)
+        ts, lst = self._idx[key]
+        return lst[bisect_left(ts, a) : bisect_right(ts, b)]
+
     def nested(self, L, ev, side):
+        """Largest child of L whose two cycles both sit inside the single's U2:
+        its first cycle starts after the single's previous cycle returned to the
+        axis, and its U2 extreme is the single's U2 extreme."""
+        s, end, ext = -side, u2_end(L, ev), ev["u2"]["price"]
         best = None
-        a, b = max(ev["u2"]["start"], ev["u2"]["at"] - L.span), ev["confirm"] + 2 * L.span
         for K in self.levels.values():
-            if not CHILD[0] <= L.m / K.m <= CHILD[1]:
+            if not NEST[0] <= L.m / K.m <= NEST[1]:
                 continue
-            evs = [e for e in K.events if e["side"] == side and a <= e["confirm"] <= b and e["invalid"] is None]
-            if not evs:
-                lo = loose_event(K, side, ev["u2"]["start"], ev["confirm"] + L.span)
-                evs = [lo] if lo and lo["confirm"] <= b else []
-            for e2 in evs:
-                t = max(ev["confirm"], e2["confirm"])
-                key = (e2["u1"]["start"] < ev["reset"], not live(e2, t), -K.m, abs(e2["confirm"] - ev["confirm"]))
-                if best is None or key < best[0]:
-                    best = (key, K, e2)
-        return (None, None) if best is None else best[1:]
+            cands = self.events(K, side, ev["u2"]["start"], end + L.span)
+            cands += cycle_divs(K, side, ev["u2"]["start"], end, EQUAL, WEAK)
+            for e in cands:
+                p = e["u2"]["price"]
+                if not (e["u1"]["start"] >= ev["reset"] and ev["u2"]["start"] <= e["u2"]["at"] <= end
+                        and s * ext - NEAR * ext <= s * p <= s * ext + 0.0005 * ext and e["confirm"] <= end + L.span):
+                    continue
+                sig = max(ev["confirm"], e["confirm"])
+                if ok(e, sig) and ok(ev, sig) and (best is None or (-K.m, sig) < best[0]):
+                    best = ((-K.m, sig), K, e)
+        return best[1:] if best else (None, None)
 
-    def find(self, M, side, a, b, ratio=CHILD):
-        """Largest child of M with a single in [a, b]; prefer ones that are nested."""
-        found = []
-        for L in self.levels.values():
-            if not ratio[0] <= M.m / L.m <= ratio[1]:
+    def singles_at(self, L, side, pt):
+        tol = max(L.span, 2 * HOUR)
+        evs = [e for e in self.events(L, side, pt - 60 * L.span, pt + 60 * L.span) if abs(e["u2"]["at"] - pt) <= tol]
+        return evs + [e for e in cycle_divs(L, side, pt - L.span, pt + L.span) if abs(e["u2"]["at"] - pt) <= tol]
+
+    def catalog(self):
+        """Two-layer structures at every swing high and low, one per single level."""
+        found, seen = [], set()
+        for typ, pt in zigzag(self.base, PIVOT[self.name]):
+            if pt < START - 60 * DAY:
                 continue
-            evs = [e for e in L.events if e["side"] == side and a <= e["confirm"] <= b and e["invalid"] is None]
-            if not evs:
-                lo = loose_event(L, side, a, b)
-                evs = [lo] if lo else []
-            if not evs:
+            for m in self.singles:
+                L, best = self.levels[m], None
+                for ev in self.singles_at(L, -typ, pt):
+                    K, e2 = self.nested(L, ev, -typ)
+                    if e2:
+                        sig = max(ev["confirm"], e2["confirm"])
+                        if best is None or sig < best["sig"]:
+                            best = dict(side=-typ, L=L, ev=ev, K=K, e2=e2, sig=sig)
+                if best:
+                    key = (best["side"], m, best["ev"]["confirm"], best["K"].m, best["e2"]["confirm"])
+                    if key not in seen:
+                        seen.add(key)
+                        found.append(best)
+        return sorted(found, key=lambda st: (st["sig"], -st["L"].m))
+
+    def setups(self):
+        """Form 1 windows: a main level's first return to the zero band."""
+        out = []
+        for m in self.mains:
+            M = self.levels[m]
+            for z in M.zeros:
+                if z["n"] != 1 or z["t"] < START - 60 * DAY:
+                    continue
+                s, i = z["seg"], z["i"]
+                a = i
+                while a > 0 and M.seg[a - 1] == s and s * M.dea[a - 1] <= APPROACH * M.band[a - 1]:
+                    a -= 1
+                end = z["t"] + 30 * M.span
+                for j in range(i + 1, len(M.bars)):
+                    if M.seg[j] != s or s * M.dea[j] > M.depart * M.band[j]:
+                        end = min(end, M.close_t[j])
+                        break
+                out.append(dict(M=M, z=z, side=s, begin=M.close_t[a] - M.span, end=end))
+        return out
+
+    def pick(self, structs, su):
+        M = su["M"]
+        c = [st for st in structs if st["side"] == su["side"] and su["begin"] <= st["sig"] <= su["end"]
+             and CHILD[0] <= M.m / st["L"].m <= CHILD[1]]
+        return max(c, key=lambda st: (st["L"].m, -st["sig"])) if c else None
+
+    def veto(self, su, t):
+        """An opposite single at the main level or longer vetoes the reaction."""
+        M = su["M"]
+        for L in sorted(self.levels.values(), key=lambda L: L.m):
+            if M.m <= L.m <= 4 * M.m:
+                for e in self.events(L, -su["side"], su["z"]["origin"] or 0, t):
+                    if ok(e, t):
+                        return L, e
+        return None
+
+    def fresh(self, st, used):
+        """Form 2 without a preceding trade: the main level's latest return in
+        this segment is its first, and st points back to its zero axis."""
+        d, t, best = st["side"], st["sig"], None
+        for m in self.mains:
+            M = self.levels[m]
+            if not CHILD[0] <= m / st["L"].m <= CHILD[1]:
                 continue
-            ev = min(evs, key=lambda e: (not live(e, e["confirm"] + 2 * L.span), side * e["u2"]["price"]))
-            K, e2 = self.nested(L, ev, side)
-            found.append(((e2 is None, -L.m), L, ev, K, e2))
-        return min(found, key=lambda f: f[0])[1:] if found else None
+            i = M.at(t)
+            s = M.seg[i]
+            if s != -d or abs(M.dea[i]) > APPROACH * M.band[i]:
+                continue
+            j = i
+            while j > 0 and M.seg[j - 1] == s:
+                j -= 1
+            zs = [z for z in M.zeros if z["seg"] == s and M.close_t[j] <= z["t"] < t]
+            if zs and zs[-1]["n"] == 1 and (m, zs[-1]["t"]) not in used:
+                best = (M, zs[-1], (m, zs[-1]["t"]))
+        return best
 
-    def zero_near(self, M, seg, t):
-        zs = [z for z in M.zeros if z["seg"] == seg and z["t"] <= t + 3 * M.span]
-        return zs[-1] if zs and t - zs[-1]["t"] < 60 * M.span else None
+    def stop_level(self, st, t):
+        rows = self.base[bisect_left(self.base_t, st["ev"]["u2"]["start"]) : bisect_left(self.base_t, t)]
+        if not rows:
+            return st["ev"]["u2"]["price"]
+        return min(r[3] for r in rows) if st["side"] > 0 else max(r[2] for r in rows)
 
-    def judge(self, spec):
-        M, side = self.levels[spec["main"]], spec["side"]
-        a, b = ms(spec["entry"][0]), ms(spec["entry"][1]) + 86_400_000
-        hit = None if spec["kind"] == -1 else self.find(M, side, a, b)
-        if hit is None:
-            if spec["kind"] != -1:
-                print("未找到结构", self.name, spec["entry"])
-            return dict(spec, M=M, d=side, signal=a, L1=None, L2=None, veto=None)
-        L1, ev, L2, e2 = hit
-        sig = max(ev["confirm"], e2["confirm"] if e2 else 0)
-        t = dict(spec, M=M, L1=L1, ev=ev, L2=L2, e2=e2, signal=sig, d=side)
-        t["zero"] = self.zero_near(M, side if spec["kind"] == 1 else -side, sig)
-        if spec["kind"] == 0:
-            levels, va, vb = spec["veto"]
-            vs = [(self.levels[m], e) for m in levels for e in self.levels[m].events if e["side"] == -side and ms(va) <= e["confirm"] <= ms(vb) + 86_400_000]
-            t["veto"] = max(vs, key=lambda x: (x[0].m, x[1]["confirm"])) if vs else None
-            return t
-        t["entry_t"], t["entry"] = self.fill(sig)
-        if spec["exit"] == "zero":
-            zs = [z["t"] for z in M.zeros if z["t"] > t["entry_t"]]
-            flips = [M.close_t[j] for j in range(M.at(t["entry_t"]) + 1, len(M.bars)) if M.seg[j] and M.seg[j] != M.seg[M.at(t["entry_t"])]]
-            te = min(zs[:1] + flips[:1]) if zs or flips else None
-            t["reason"] = f"主级别 {label(M.m)} 再次回轴 / 穿零轴"
-        else:
-            x = self.find(M, -side, ms(spec["exit"][0]), ms(spec["exit"][1]) + 86_400_000, (1.5, 16))
-            te = None
-            if x:
-                X, ex, Y, ey = x
-                te = max(ex["confirm"], ey["confirm"] if ey else 0)
-                t["exit_struct"] = x
-                t["reason"] = f"反向单间 {label(X.m)}" + (f" + 嵌套 {label(Y.m)}" if Y else "（无嵌套，按单间离场）")
-        j = M.at(t["entry_t"])
-        flip = next((M.close_t[k] for k in range(j + 1, len(M.bars)) if M.seg[k] and M.seg[k] != M.seg[j]), None)
-        if flip and (te is None or flip < te):
-            te, t["reason"] = flip, f"主级别 {label(M.m)} 穿零轴（未见反向结构）"
-            t.pop("exit_struct", None)
-        if te is None or self.fill(te)[0] is None:
-            t["exit_t"], t["exit"], t["reason"] = None, self.base[-1][4], "持仓中（按最新收盘计）"
-        else:
-            t["exit_t"], t["exit"] = self.fill(te)
-        t["pct"] = (t["exit"] / t["entry"] - 1) * 100 * side
-        return t
+    def stop_time(self, d, level, t0, t1):
+        i = bisect_left(self.base_t, t0)
+        while i < len(self.base) and (t1 is None or self.base[i][0] + HOUR <= t1):
+            if d * (self.base[i][4] - level) < 0:
+                return self.base[i][0] + HOUR
+            i += 1
+        return None
+
+    def chain(self, structs, entries):
+        trades, pos, used = [], None, set()
+
+        def close(t, why, st=None):
+            nonlocal pos
+            tf, px = self.fill(t)
+            if tf is None:
+                pos.update(exit_t=None, exit=self.base[-1][4], why="持仓中（按最新收盘计）")
+            else:
+                pos.update(exit_t=tf, exit=px, why=why, exit_st=st)
+            trades.append(pos)
+            pos = None
+
+        def enter(st, form, M, z=None, fresh=False):
+            nonlocal pos
+            tf, px = self.fill(st["sig"])
+            if tf is not None:
+                pos = dict(st=st, form=form, M=M, z=z, fresh=fresh, d=st["side"], signal=st["sig"], entry_t=tf,
+                           entry=px, stop=self.stop_level(st, tf))
+
+        def check(t):
+            if pos is None:
+                return
+            out = []
+            hit = self.stop_time(pos["d"], pos["stop"], pos["entry_t"], t)
+            if hit:
+                out.append((hit, "收盘越过进场结构极值"))
+            inv = pos["st"]["ev"]["invalid"]
+            if inv and inv > pos["signal"] and (t is None or inv <= t):
+                out.append((inv, f"{label(pos['st']['L'].m)} 单间失效（U2 的 DIF 超过 U1）"))
+            if pos["form"] == 2:
+                M = pos["M"]
+                j = M.at(pos["entry_t"])
+                if M.seg[j] == -pos["d"]:
+                    for k in range(j + 1, len(M.bars)):
+                        if t is not None and M.close_t[k] > t:
+                            break
+                        if M.seg[k] == pos["d"]:
+                            out.append((M.close_t[k], f"主级别 {label(M.m)} 穿零轴，形态二目标达成"))
+                            break
+            if out:
+                close(*min(out))
+
+        for st in structs:
+            check(st["sig"])
+            su = entries.get(id(st))
+            if pos is None:
+                if su:
+                    enter(st, 1, su["M"], su["z"])
+                else:
+                    f = self.fresh(st, used)
+                    if f:
+                        used.add(f[2])
+                        enter(st, 2, f[0], f[1], fresh=True)
+                continue
+            if st["side"] == pos["d"]:
+                if su and su["M"].m > pos["M"].m:
+                    pos.update(form=1, M=su["M"], z=su["z"], fresh=False)
+                continue
+            if su and su["M"].m > pos["M"].m:
+                close(st["sig"], f"更大主级别 {label(su['M'].m)} 反向归零轴", st)
+                enter(st, 1, su["M"], su["z"])
+            elif st["L"].m >= max(pos["st"]["L"].m / 2, pos["M"].m / 12):
+                M = pos["M"]
+                close(st["sig"], f"反向两层结构 {label(st['L'].m)}–{label(st['K'].m)}", st)
+                if su:
+                    enter(st, 1, su["M"], su["z"])
+                else:
+                    enter(st, 2, M)
+        check(None)
+        if pos:
+            close(NOW + HOUR, "")
+        for t in trades:
+            t["pct"] = (t["exit"] / t["entry"] - 1) * 100 * t["d"]
+        return trades
+
+    def run(self, structs):
+        entries, skipped = {}, []
+        for su in self.setups():
+            st = self.pick(structs, su)
+            if st is None:
+                skipped.append(dict(su, why="none"))
+                continue
+            v = self.veto(su, st["sig"])
+            if v:
+                skipped.append(dict(su, why="veto", st=st, veto=v))
+                continue
+            if id(st) not in entries or entries[id(st)]["M"].m < su["M"].m:
+                entries[id(st)] = su
+        trades = self.chain([st for st in structs if st["sig"] >= START], entries)
+        spans = [(t["entry_t"], t["exit_t"] or NOW) for t in trades]
+        keep = []
+        for su in sorted(skipped, key=lambda s: -s["M"].m):
+            t0 = su["z"]["t"]
+            if t0 < START or any(a <= t0 <= b for a, b in spans):
+                continue
+            if su["why"] == "none" and su["M"].m < 960:
+                continue
+            if any(k["side"] == su["side"] and abs(k["z"]["t"] - t0) < 10 * DAY for k in keep):
+                continue
+            keep.append(su)
+        return trades, sorted(keep, key=lambda s: s["z"]["t"])
+
+
+BTC_SINGLES = (5760, 4320, 2880, 1920, 1440, 960, 720, 480, 360, 240, 180, 120, 90, 60)
+NQ_SINGLES = (4320, 2880, 1440, 960, 720, 480, 360, 240, 180, 120)
 
 
 def build_btc():
     h1, m15 = load_btc()
     levels = {}
-    for m in (30, 45, 90):
+    for m in (15, 30, 45, 90):
         levels[m] = Level(m, epoch_bars(m15, 15 * MIN, m))
     for m in (60, 120, 180, 240, 360, 480, 720, 960, 1440, 1920, 2880, 4320, 5760, 11520):
         levels[m] = Level(m, epoch_bars(h1, HOUR, m))
-    return Market("BTC", h1, levels)
+    return Market("BTC", h1, levels, BTC_SINGLES)
 
 
 def build_nq():
@@ -456,7 +645,7 @@ def build_nq():
         levels[m] = Level(m, session_bars(h1, m) if m > 60 else [[r[0], *r[1:5], r[0] + HOUR] for r in h1])
     for k in (1, 2, 3, 4, 8):
         levels[1440 * k] = Level(1440 * k, day_bars(d1, k))
-    return Market("NQ", h1, levels)
+    return Market("NQ", h1, levels, NQ_SINGLES)
 
 
 # ---------------------------------------------------------------- report
@@ -475,25 +664,18 @@ def mid_level(mk, hi_m, lo_m):
 
 
 def unit_marks(ev):
-    if not ev:
-        return []
     return [
         {"t": ev["u1"]["pt"] // MIN, "v": ev["u1"]["power"] * -ev["side"], "txt": "U1"},
         {"t": ev["u2"]["pt"] // MIN, "v": ev["u2"]["power"] * -ev["side"], "txt": "U2"},
     ]
 
 
-def stack(mk, M, L1, ev, L2, e2, lo, hi):
-    if L2 is None:
-        small = [m for m in mk.levels if m < L1.m]
-        L2 = mk.levels[min(small, key=lambda m: abs(math.log(L1.m / m / 4)))] if small else None
-    mid = mid_level(mk, M.m, L1.m)
+def stack(mk, M, st, lo, hi):
     rows = [(M, "DEA", "主级别", [])]
+    mid = mid_level(mk, M.m, st["L"].m)
     if mid:
         rows.append((mk.levels[mid], "DEA", "次级", []))
-    rows.append((L1, "DIF", "单间", unit_marks(ev)))
-    if L2:
-        rows.append((L2, "DIF", "嵌套" if e2 else "次级（无嵌套）", unit_marks(e2)))
+    rows += [(st["L"], "DIF", "单间", unit_marks(st["ev"])), (st["K"], "DIF", "嵌套", unit_marks(st["e2"]))]
     return [
         {"lv": label(L.m), "role": role, "kind": kind, "pts": series(L, lo, hi, kind), "marks": marks,
          "band": round(L.band[max(0, L.at(lo))], 4) if role == "主级别" else 0}
@@ -510,78 +692,107 @@ def price(mk, lo, hi):
 def describe(ev, L):
     u1, u2 = ev["u1"], ev["u2"]
     kind = "顶背离" if ev["side"] < 0 else "底背离"
-    if ev.get("loose"):
-        kind += "（宽松识别：U2 取价格极值处 DIF）"
+    if ev.get("double"):
+        kind += f"（{'双顶' if ev['side'] < 0 else '双底'}，价差 {abs(u2['price'] / u1['price'] - 1) * 100:.2f}%）"
+    elif ev.get("loose"):
+        kind += "（按 DIF 穿零分圈）"
     return (f"{label(L.m)} {kind}：U1 {utc(u1['start'])} 起，{utc(ev['reset'])} 回轴；U2 {utc(u2['start'])} 起。"
             f"价格 {u1['price']:g} → {u2['price']:g}，DIF {u1['power']:.1f} → {u2['power']:.1f}，确认 {utc(ev['confirm'])}。")
 
 
-FORMS = {1: "形态一 · 第一次归零轴的反抽", 2: "形态二 · 内部背离到再次归零 / 穿零", 0: "拦截 · 长级别反向单间"}
+def structure_lines(st):
+    ev, e2 = st["ev"], st["e2"]
+    return [
+        "单间 " + describe(ev, st["L"]),
+        "嵌套 " + describe(e2, st["K"]) + f" 内层第一圈 {utc(e2['u1']['start'])} 起，晚于单间前一圈回轴 {utc(ev['reset'])}。",
+    ]
+
+
+def path(M, st):
+    return f"{label(M.m)} → {label(st['L'].m)} → {label(st['K'].m)}"
 
 
 def card(mk, t, idx):
-    M, z, L1, ev, L2, e2 = t["M"], t["zero"], t["L1"], t["ev"], t["L2"], t["e2"]
+    st, M = t["st"], t["M"]
+    ev, up = st["ev"], t["d"] > 0
     end = t["exit_t"] or NOW
-    lo = min(ev["u1"]["start"], z["t"] if z else ev["u1"]["start"])
+    lo = min(ev["u1"]["start"], t["z"]["t"]) if t["z"] and t["form"] == 1 else ev["u1"]["start"]
     lo -= int(0.5 * max(t["entry_t"] - lo, M.span))
     hi = min(NOW, end + int(0.35 * max(end - t["entry_t"], M.span)))
-    under = (t["side"] if t["kind"] == 1 else -t["side"]) < 0
-    where = "水下归零轴 · 压力" if under else "水上归零轴 · 支撑"
-    zline = (f"DEA 于 {utc(z['t'])} 第 {z['n']} 次回到零轴带（离轴始于 {utc(z['origin'])}）。" if z
-             else "DEA 接近零轴但未进入零轴带，按人工判读处理。")
-    nest = ("嵌套 " + describe(e2, L2)) if e2 else f"嵌套：{label(L1.m)} 的子级别未找到合格嵌套，按单间处理（降级）。"
-    lines = [
-        f"主级别 {label(M.m)} {where}：{zline}",
-        "单间 " + describe(ev, L1),
-        nest,
-        f"进场 {utc(t['entry_t'])} 开盘 {t['entry']:g}。",
-        f"离场 {utc(t['exit_t']) or '—'} · {t['exit']:g} · {t['reason']}。",
-        "判读：" + t["note"],
-    ]
+    if t["form"] == 1:
+        z = t["z"]
+        where = "水上归零轴 · 支撑" if up else "水下归零轴 · 压力"
+        form = "形态一 · " + ("水上归零轴的反弹" if up else "水下归零轴的反抽")
+        head = f"主级别 {label(M.m)} {where}：DEA 于 {utc(z['t'])} 第 {z['n']} 次回到零轴带（离轴始于 {utc(z['origin'])}）。"
+    else:
+        i = M.at(t["signal"])
+        where = "内部背离 · 指向零轴" if t["fresh"] else "反手 · 指向零轴"
+        form = "形态二 · " + ("第一次归零后的内部背离" if t["fresh"] else "反手") + "到再次归零 / 穿零"
+        if t["fresh"]:
+            head = (f"主级别 {label(M.m)} 已于 {utc(t['z']['t'])} 第 {t['z']['n']} 次回到零轴带，内部出现反向两层结构，"
+                    f"做到再次归零 / 穿零（进场时 DEA 为零轴带的 {M.dea[i] / M.band[i]:+.1f} 倍）。")
+        else:
+            head = (f"主级别 {label(M.m)}：上一单的离场结构就是本单的进场结构，方向指向 {label(M.m)} 零轴"
+                    f"（进场时 DEA 为零轴带的 {M.dea[i] / M.band[i]:+.1f} 倍）。")
+    lines = [head, *structure_lines(st),
+             f"进场 {utc(t['entry_t'])} 开盘 {t['entry']:g}，失效价 {t['stop']:g}（1 小时收盘越过即离场）。",
+             f"离场 {utc(t['exit_t']) or '—'} · {t['exit']:g} · {t['why']}。"]
     out = {
-        "id": idx, "market": mk.name, "kind": t["kind"], "side": "多" if t["d"] > 0 else "空",
-        "path": f"{label(M.m)} → {label(L1.m)} → {label(L2.m) if L2 else '—'}", "main": label(M.m),
-        "form": FORMS[t["kind"]], "where": where,
+        "id": idx, "market": mk.name, "kind": t["form"], "side": "多" if up else "空",
+        "tag": ("形态一 " + ("反弹" if up else "反抽")) if t["form"] == 1 else ("形态二 " + ("背离" if t["fresh"] else "反手")),
+        "path": path(M, st), "main": label(M.m), "form": form, "where": where,
         "entry_t": t["entry_t"] // MIN, "exit_t": (t["exit_t"] or 0) // MIN, "entry": t["entry"], "exit": t["exit"],
-        "pct": round(t["pct"], 2), "reason": t["reason"], "open": t["exit_t"] is None,
-        "lines": lines, "price": price(mk, lo, hi), "stack": stack(mk, M, L1, ev, L2, e2, lo, hi),
+        "stop": t["stop"], "pct": round(t["pct"], 2), "reason": t["why"], "open": t["exit_t"] is None,
+        "lines": lines, "price": price(mk, lo, hi), "stack": stack(mk, M, st, lo, hi),
     }
-    if "exit_struct" in t:
-        X, ex, Y, ey = t["exit_struct"]
-        lo2 = ex["u1"]["start"] - int(0.5 * max(t["exit_t"] - ex["u1"]["start"], M.span))
+    x = t.get("exit_st")
+    if x:
+        lo2 = x["ev"]["u1"]["start"] - int(0.5 * max(t["exit_t"] - x["ev"]["u1"]["start"], M.span))
         hi2 = min(NOW, t["exit_t"] + int(0.6 * max(t["exit_t"] - lo2, M.span)))
-        out["exit_stack"] = stack(mk, M, X, ex, Y, ey, lo2, hi2)
-        out["exit_lines"] = ["离场 " + describe(ex, X), ("嵌套 " + describe(ey, Y)) if ey else "嵌套：未找到，按单间离场。"]
-        out["exit_path"] = f"{label(M.m)} → {label(X.m)} → {label(Y.m) if Y else '—'}"
+        out["exit_stack"] = stack(mk, M, x, lo2, hi2)
+        out["exit_lines"] = structure_lines(x)
+        out["exit_path"] = path(M, x)
     return out
 
 
-def blocked_card(mk, b):
-    M, L1, v = b["M"], b["L1"], b["veto"]
-    why = (f"{label(v[0].m)} 已有反向{'底' if v[1]['side'] > 0 else '顶'}背离（确认 {utc(v[1]['confirm'])}），否定 {label(M.m)} 顺势回轴交易。 " if v else "")
-    path = label(M.m) + (f" → {label(L1.m)} → {label(b['L2'].m) if b['L2'] else '—'}" if L1 else " → 无单间")
-    return {"market": mk.name, "side": "多" if b["d"] > 0 else "空", "signal": utc(b["signal"])[:10],
-            "path": path, "why": why + b["note"]}
+def skip_card(mk, su):
+    M, s = su["M"], su["side"]
+    where = f"{label(M.m)} 第一次{'水上' if s > 0 else '水下'}归零轴（{utc(su['z']['t'])[:10]}）"
+    if su["why"] == "veto":
+        L, e = su["veto"]
+        st = su["st"]
+        why = (f"{where}，窗口内有 {label(st['L'].m)}–{label(st['K'].m)} 两层结构，但 {label(L.m)} 已有反向"
+               f"{'顶' if e['side'] < 0 else '底'}背离（确认 {utc(e['confirm'])}），长级别否决顺势回轴交易。")
+        p = path(M, st)
+    else:
+        bare = [label(L.m) for L in sorted(mk.levels.values(), key=lambda L: -L.m)
+                if CHILD[0] <= M.m / L.m <= CHILD[1]
+                and (mk.events(L, s, su["begin"], su["end"]) or cycle_divs(L, s, su["begin"], su["end"]))]
+        why = where + "，" + (f"窗口内 {'、'.join(bare)} 有单间，但 U2 内没有嵌套" if bare else "窗口内各子级别都没有单间") + "，不做。"
+        p = f"{label(M.m)} → 无两层结构"
+    return {"market": mk.name, "side": "多" if s > 0 else "空", "signal": utc(su["z"]["t"])[:10], "path": p, "why": why}
 
 
 def main():
     cards, blocked = [], []
     for mk in (build_btc(), build_nq()):
-        for spec in (s for s in REVIEW if s["market"] == mk.name):
-            t = mk.judge(spec)
-            if t["kind"] <= 0 or t["L1"] is None:
-                blocked.append(blocked_card(mk, t))
-            else:
-                cards.append(card(mk, t, len(cards)))
-    cards.sort(key=lambda c: (c["market"], c["entry_t"]))
+        trades, skipped = mk.run(mk.catalog())
+        for t in trades:
+            cards.append(card(mk, t, len(cards)))
+        blocked += [skip_card(mk, su) for su in skipped]
     meta = {"generated": utc(NOW), "start": utc(START)}
     html = TEMPLATE.replace("__DATA__", json.dumps({"cards": cards, "blocked": blocked, "meta": meta}, ensure_ascii=False, separators=(",", ":")))
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(html, encoding="utf-8")
     for c in cards:
-        print(f"{c['market']} {c['form'][:3]} {c['side']} {c['path']:<16} {utc(c['entry_t'] * MIN)} {c['entry']:>9.0f} → {utc(c['exit_t'] * MIN) or 'open':<16} {c['exit']:>9.0f} {c['pct']:+7.2f}%  {c['reason']}")
+        print(f"{c['market']:3} {c['form'][:3]} {c['side']} {c['path']:<16} {utc(c['entry_t'] * MIN)} {c['entry']:>9.0f} → "
+              f"{utc(c['exit_t'] * MIN) or 'open':<16} {c['exit']:>9.0f} {c['pct']:+7.2f}%  {c['reason']}")
+    for mkt in ("BTC", "NQ"):
+        cs = [c for c in cards if c["market"] == mkt]
+        done = [c for c in cs if not c["open"]]
+        print(f"{mkt}: {len(cs)} 单，平仓 {len(done)}，胜 {sum(c['pct'] > 0 for c in done)}，合计 {sum(c['pct'] for c in cs):+.1f}%")
     for b in blocked:
-        print("拦截", b["market"], b["side"], b["path"], b["signal"], b["why"])
+        print("未进场", b["market"], b["side"], b["path"], b["signal"], b["why"])
 
 
 TEMPLATE = (Path(__file__).resolve().parent / "dynamic_review_template.html").read_text(encoding="utf-8")

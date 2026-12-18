@@ -77,7 +77,7 @@ function buttons(el, opts, get, set) {
 function render() {
   document.getElementById('meta').textContent = `回测区间 ${D.meta.start} 至 ${D.meta.generated} UTC · 单子独立统计`;
   buttons(document.getElementById('mf'), [['全部', '全部'], ['BTC', 'BTC'], ['NQ', 'NQ']], () => market, v => market = v);
-  buttons(document.getElementById('kf'), [[0, '两种形态'], [1, '形态一 · 反抽'], [2, '形态二 · 到再次归零']], () => kind, v => kind = v);
+  buttons(document.getElementById('kf'), [[0, '两种形态'], [1, '形态一 · 反抽 / 反弹'], [2, '形态二 · 反手 / 内部背离']], () => kind, v => kind = v);
   const list = filtered();
   const closed = list.filter(c => !c.open);
   const wins = closed.filter(c => c.pct > 0).length;
@@ -93,7 +93,7 @@ function render() {
     const d = document.createElement('div');
     d.className = 'item' + (cur === c.id ? ' on' : '');
     d.innerHTML = `<div class="row"><b>${c.market} · ${c.side} · ${c.path}</b><b class="${c.pct >= 0 ? 'pos' : 'neg'}">${pct(c.pct)}${c.open ? ' *' : ''}</b></div>
-      <div class="row muted"><span>${fmt(c.entry_t)} → ${c.exit_t ? fmt(c.exit_t).slice(0, 10) : '持仓中'}</span><span class="tag">${c.kind === 1 ? '形态一' : '形态二'}</span></div>`;
+      <div class="row muted"><span>${fmt(c.entry_t)} → ${c.exit_t ? fmt(c.exit_t).slice(0, 10) : '持仓中'}</span><span class="tag">${c.tag}</span></div>`;
     d.onclick = () => { cur = c.id; tab = 'entry'; render(); };
     el.appendChild(d);
   }
@@ -117,7 +117,7 @@ function detail(c) {
     ${tab === 'exit' && ex ? `<ul class="lines">${c.exit_lines.map(l => `<li>${l}</li>`).join('')}</ul>` : ''}
     <div id="chart"></div>
     ${blockedHtml()}
-    <p class="note">单子来自人工判读：先按口述框架框定主级别和时间窗口，再由脚本在数据里定位 U1 / U2、单间与嵌套（找不到严格结构时用“宽松识别”，会在文字里标出）。四个面板自上而下为主级别、次级、单间级别、嵌套级别：主级别与次级画 DEA（看归零轴），单间与嵌套画 DIF（看两圈比较）。白色竖虚线为进场，曲线在进场后转为虚线，粉色竖线为离场。信号用已收盘 K 线确认，下一根 1 小时开盘成交，未扣费用。BTC 为 Binance BTCUSDT，多日 K 线按 UTC 纪元分桶；NQ 为连续合约，小时级按美东 18:00 交易日分桶，多日级别用日线合成。分桶与 TradingView 可能不同，仅作复盘。</p>`;
+    <p class="note">规则：每笔进出场都是至少两层的结构——主级别（12h 及以上）的次1–次3 级别出现单间背离，单间级别自己的次级在其 U2 里再出现一次背离；内层两圈都要落在单间的 U2 之内，第一圈晚于单间前一圈回轴，内层 U2 极值就是单间 U2 极值（允许 0.3% 内的双顶 / 双底，此时 DIF 至少降三成）。形态一：主级别第一次归零轴，水下做反抽空、水上做反弹多。离场：反向两层结构（单间级别不小于进场单间的一半，且属于主级别第一代级别），离场点同时是反手单（形态二）的进场点；形态二在主级别顺向穿零轴时视为目标达成。失效：1 小时收盘越过进场结构的 U2 极值，或单间 U2 的 DIF 反超 U1，此后空仓，等下一次形态一，或主级别第一次归零后的内部背离。四个面板自上而下为主级别、次级、单间级别、嵌套级别：主级别与次级画 DEA，单间与嵌套画 DIF。白色竖虚线为进场，曲线在进场后转为虚线，粉色竖线为离场。信号用已收盘 K 线确认，下一根 1 小时开盘成交，未扣费用。BTC 为 Binance BTCUSDT，多日 K 线按 UTC 纪元分桶；NQ 为连续合约，只有 1 小时及以上数据，小级别嵌套无法验证，小时级按美东 18:00 交易日分桶，多日级别用日线合成。分桶与 TradingView 可能不同，仅作复盘。</p>`;
   el.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; detail(c); });
   const st = tab === 'exit' && ex ? ex : c.stack;
   const vline = tab === 'exit' && ex ? c.exit_t : c.entry_t;
@@ -127,7 +127,7 @@ function detail(c) {
 function blockedHtml() {
   const b = D.blocked.filter(x => market === '全部' || x.market === market);
   if (!b.length) return '';
-  return `<div class="blocked"><b>未进场的候选（长级别否决 / 无单间）</b><ul class="lines">${b.map(x => `<li>${x.market} · ${x.side} · ${x.path} · ${x.signal} — ${x.why}</li>`).join('')}</ul></div>`;
+  return `<div class="blocked"><b>未进场的第一次归零轴（无两层结构 / 长级别否决）</b><ul class="lines">${b.map(x => `<li>${x.market} · ${x.side} · ${x.path} · ${x.signal} — ${x.why}</li>`).join('')}</ul></div>`;
 }
 
 function smooth(pts) {

@@ -1,4 +1,4 @@
 interface:
   display_name: "多级别动能复盘"
-  short_description: "按动态主级别框架复核 BTC 和 NQ 的归零轴、单间背离与嵌套"
-  default_prompt: "使用 $momentum-review 复核最新的多级别结构。"
+  short_description: "按动态主级别框架找两层嵌套，复盘 BTC / NQ 的形态一、形态二与反手交割单"
+  default_prompt: "使用 $momentum-review 按两层嵌套规则复盘最新的多级别结构，并更新交割单。"
