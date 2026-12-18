@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>动态主级别 · 回测单子</title>
+<style>
+  :root { --bg:#0a0c16; --panel:#10131f; --line:#232838; --text:#d6d9e2; --muted:#7c8296; --bull:#22c39a; --bear:#f2545b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; display:flex; height:100vh; overflow:hidden; }
+  aside { width:360px; border-right:1px solid var(--line); display:flex; flex-direction:column; }
+  header { padding:14px 16px 10px; border-bottom:1px solid var(--line); }
+  h1 { font-size:15px; margin:0 0 4px; }
+  .muted { color:var(--muted); font-size:12px; }
+  .filters { display:flex; gap:6px; margin-top:10px; flex-wrap:wrap; }
+  .filters button { background:var(--panel); color:var(--muted); border:1px solid var(--line); border-radius:4px; padding:3px 9px; cursor:pointer; font:inherit; font-size:12px; }
+  .filters button.on { color:#fff; border-color:#4b6bff; background:#1a2246; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:10px; }
+  .stat { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+  .stat b { display:block; font-size:14px; }
+  #list { overflow:auto; flex:1; }
+  .item { padding:9px 16px; border-bottom:1px solid #161a28; cursor:pointer; }
+  .item:hover { background:#141828; }
+  .item.on { background:#18203c; border-left:3px solid #4b6bff; padding-left:13px; }
+  .row { display:flex; justify-content:space-between; gap:8px; }
+  .tag { font-size:11px; padding:0 6px; border-radius:3px; border:1px solid var(--line); color:var(--muted); }
+  .pos { color:var(--bull); } .neg { color:var(--bear); }
+  main { flex:1; overflow:auto; padding:18px 24px 40px; }
+  .chips { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0 10px; }
+  .chip { border:1.5px solid; border-radius:7px; padding:1px 9px; font-weight:600; }
+  .arrow { color:var(--muted); }
+  .lines { margin:0 0 12px; padding-left:18px; color:#c2c6d3; }
+  .lines li { margin:2px 0; }
+  .tabs { display:flex; gap:4px; margin:12px 0 6px; }
+  .tabs button { background:none; border:none; color:var(--muted); font:inherit; padding:4px 10px; cursor:pointer; border-bottom:2px solid transparent; }
+  .tabs button.on { color:#fff; border-color:#4b6bff; }
+  svg { display:block; width:100%; }
+  .blocked { margin-top:24px; border-top:1px solid var(--line); padding-top:10px; }
+  .note { color:var(--muted); font-size:12px; margin-top:16px; max-width:900px; }
+</style>
+</head>
+<body>
+<aside>
+  <header>
+    <h1>动态主级别 · 回测单子</h1>
+    <div class="muted" id="meta"></div>
+    <div class="filters" id="mf"></div>
+    <div class="filters" id="kf"></div>
+    <div class="stats" id="stats"></div>
+  </header>
+  <div id="list"></div>
+</aside>
+<main id="detail"></main>
+<script>
+const D = __DATA__;
+const COLORS = ['#3b9dff', '#a66bff', '#f5e14b', '#f07ab5'];
+let market = '全部', kind = 0, cur = null, tab = 'entry';
+
+const fmt = m => { const d = new Date(m * 60000); return d.toISOString().slice(0, 16).replace('T', ' '); };
+const pct = v => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
+
+function filtered() {
+  return D.cards.filter(c => (market === '全部' || c.market === market) && (!kind || c.kind === kind));
+}
+
+function buttons(el, opts, get, set) {
+  el.innerHTML = '';
+  for (const [v, t] of opts) {
+    const b = document.createElement('button');
+    b.textContent = t;
+    b.className = get() === v ? 'on' : '';
+    b.onclick = () => { set(v); render(); };
+    el.appendChild(b);
+  }
+}
+
+function render() {
+  document.getElementById('meta').textContent = `回测区间 ${D.meta.start} 至 ${D.meta.generated} UTC · 单子独立统计`;
+  buttons(document.getElementById('mf'), [['全部', '全部'], ['BTC', 'BTC'], ['NQ', 'NQ']], () => market, v => market = v);
+  buttons(document.getElementById('kf'), [[0, '两种形态'], [1, '形态一 · 反抽'], [2, '形态二 · 到再次归零']], () => kind, v => kind = v);
+  const list = filtered();
+  const closed = list.filter(c => !c.open);
+  const wins = closed.filter(c => c.pct > 0).length;
+  const sum = list.reduce((a, c) => a + c.pct, 0);
+  document.getElementById('stats').innerHTML =
+    `<div class="stat">单子<b>${list.length}</b></div>` +
+    `<div class="stat">胜率<b>${closed.length ? Math.round(wins / closed.length * 100) + '%' : '—'}</b></div>` +
+    `<div class="stat">均值<b class="${sum >= 0 ? 'pos' : 'neg'}">${list.length ? pct(sum / list.length) : '—'}</b></div>` +
+    `<div class="stat">合计<b class="${sum >= 0 ? 'pos' : 'neg'}">${pct(sum)}</b></div>`;
+  const el = document.getElementById('list');
+  el.innerHTML = '';
+  for (const c of list) {
+    const d = document.createElement('div');
+    d.className = 'item' + (cur === c.id ? ' on' : '');
+    d.innerHTML = `<div class="row"><b>${c.market} · ${c.side} · ${c.path}</b><b class="${c.pct >= 0 ? 'pos' : 'neg'}">${pct(c.pct)}${c.open ? ' *' : ''}</b></div>
+      <div class="row muted"><span>${fmt(c.entry_t)} → ${c.exit_t ? fmt(c.exit_t).slice(0, 10) : '持仓中'}</span><span class="tag">${c.kind === 1 ? '形态一' : '形态二'}</span></div>`;
+    d.onclick = () => { cur = c.id; tab = 'entry'; render(); };
+    el.appendChild(d);
+  }
+  if (cur === null || !list.some(c => c.id === cur)) cur = list.length ? list[0].id : null;
+  detail(D.cards.find(c => c.id === cur));
+}
+
+function chips(path) {
+  return path.split(' → ').map((p, i) => `<span class="chip" style="color:${COLORS[i === 0 ? 0 : i + 1]};border-color:${COLORS[i === 0 ? 0 : i + 1]}">${p}</span>`).join('<span class="arrow">→</span>');
+}
+
+function detail(c) {
+  const el = document.getElementById('detail');
+  if (!c) { el.innerHTML = '<p class="muted">没有符合条件的单子。</p>'; return; }
+  const ex = c.exit_stack;
+  el.innerHTML = `
+    <div class="row"><h1>${c.market} · ${c.side} · ${c.form}</h1><h1 class="${c.pct >= 0 ? 'pos' : 'neg'}">${pct(c.pct)}${c.open ? '（浮动）' : ''}</h1></div>
+    <div class="chips">${chips(c.path)}<span class="muted" style="margin-left:8px">${c.where}</span></div>
+    <ul class="lines">${c.lines.map(l => `<li>${l}</li>`).join('')}</ul>
+    <div class="tabs"><button data-t="entry" class="${tab === 'entry' ? 'on' : ''}">进场结构 · ${c.path}</button>${ex ? `<button data-t="exit" class="${tab === 'exit' ? 'on' : ''}">离场结构 · ${c.exit_path}</button>` : ''}</div>
+    ${tab === 'exit' && ex ? `<ul class="lines">${c.exit_lines.map(l => `<li>${l}</li>`).join('')}</ul>` : ''}
+    <div id="chart"></div>
+    ${blockedHtml()}
+    <p class="note">单子来自人工判读：先按口述框架框定主级别和时间窗口，再由脚本在数据里定位 U1 / U2、单间与嵌套（找不到严格结构时用“宽松识别”，会在文字里标出）。四个面板自上而下为主级别、次级、单间级别、嵌套级别：主级别与次级画 DEA（看归零轴），单间与嵌套画 DIF（看两圈比较）。白色竖虚线为进场，曲线在进场后转为虚线，粉色竖线为离场。信号用已收盘 K 线确认，下一根 1 小时开盘成交，未扣费用。BTC 为 Binance BTCUSDT，多日 K 线按 UTC 纪元分桶；NQ 为连续合约，小时级按美东 18:00 交易日分桶，多日级别用日线合成。分桶与 TradingView 可能不同，仅作复盘。</p>`;
+  el.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; detail(c); });
+  const st = tab === 'exit' && ex ? ex : c.stack;
+  const vline = tab === 'exit' && ex ? c.exit_t : c.entry_t;
+  draw(document.getElementById('chart'), c, st, vline);
+}
+
+function blockedHtml() {
+  const b = D.blocked.filter(x => market === '全部' || x.market === market);
+  if (!b.length) return '';
+  return `<div class="blocked"><b>未进场的候选（长级别否决 / 无单间）</b><ul class="lines">${b.map(x => `<li>${x.market} · ${x.side} · ${x.path} · ${x.signal} — ${x.why}</li>`).join('')}</ul></div>`;
+}
+
+function smooth(pts) {
+  if (pts.length < 2) return '';
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+    d += ` C${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${p2[0]},${p2[1]}`;
+  }
+  return d;
+}
+
+function draw(host, c, st, vline) {
+  const W = 960, left = 92, right = 20, priceH = 120, rowH = 150, gap = 14;
+  const all = st.flatMap(s => s.pts.map(p => p[0])).concat(c.price.map(p => p[0]));
+  const t0 = Math.min(...all), t1 = Math.max(...all);
+  const x = t => left + (t - t0) / (t1 - t0 || 1) * (W - left - right);
+  const H = priceH + gap + st.length * (rowH + gap);
+  let s = `<svg viewBox="0 0 ${W} ${H}"><defs>`;
+  st.forEach((p, i) => {
+    const col = COLORS[i];
+    s += `<linearGradient id="g${i}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".45"/><stop offset="1" stop-color="${col}" stop-opacity=".04"/></linearGradient>`;
+  });
+  s += `<clipPath id="pre"><rect x="0" y="0" width="${x(vline)}" height="${H}"/></clipPath><clipPath id="post"><rect x="${x(vline)}" y="0" width="${W}" height="${H}"/></clipPath></defs>`;
+
+  // price strip
+  const pv = c.price.map(p => p[1]).concat([c.entry, c.stop].filter(v => v));
+  const pmin = Math.min(...pv), pmax = Math.max(...pv);
+  const py = v => 8 + (1 - (v - pmin) / (pmax - pmin || 1)) * (priceH - 16);
+  s += `<text x="10" y="20" fill="#7c8296" font-size="12">价格</text>`;
+  s += `<path d="${c.price.map((p, i) => (i ? 'L' : 'M') + x(p[0]) + ',' + py(p[1])).join('')}" fill="none" stroke="#9aa3b8" stroke-width="1.2"/>`;
+  if (c.stop) s += `<line x1="${left}" x2="${W - right}" y1="${py(c.stop)}" y2="${py(c.stop)}" stroke="#f2545b" stroke-dasharray="3 4" opacity=".6"/><text x="${W - right}" y="${py(c.stop) - 4}" fill="#f2545b" font-size="11" text-anchor="end">失效 ${c.stop}</text>`;
+  s += `<circle cx="${x(c.entry_t)}" cy="${py(c.entry)}" r="4" fill="#fff"/><text x="${x(c.entry_t) + 6}" y="${py(c.entry) - 6}" fill="#fff" font-size="11">${c.side === '多' ? '买' : '卖'} ${c.entry}</text>`;
+  if (c.exit_t) s += `<circle cx="${x(c.exit_t)}" cy="${py(c.exit)}" r="4" fill="#f07ab5"/><text x="${x(c.exit_t) + 6}" y="${py(c.exit) - 6}" fill="#f07ab5" font-size="11">平 ${c.exit}</text>`;
+
+  st.forEach((p, i) => {
+    const top = priceH + gap + i * (rowH + gap), col = COLORS[i];
+    const vals = p.pts.map(q => q[1]).concat(p.marks.map(m => m.v), [0, p.band, -p.band]);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    const pad = (hi - lo) * 0.12 || 1; lo -= pad; hi += pad;
+    const y = v => top + (1 - (v - lo) / (hi - lo)) * rowH;
+    const zero = y(0);
+    s += `<line x1="${left}" x2="${W - right}" y1="${top + rowH + gap / 2}" y2="${top + rowH + gap / 2}" stroke="#1b2030"/>`;
+    if (p.band) s += `<rect x="${left}" y="${y(p.band)}" width="${W - left - right}" height="${y(-p.band) - y(p.band)}" fill="#ffffff" opacity=".05"/>`;
+    s += `<line x1="${left}" x2="${W - right}" y1="${zero}" y2="${zero}" stroke="#e8eaf2" stroke-width="1.2"/>`;
+    const pts = p.pts.map(q => [x(q[0]), y(q[1])]);
+    const path = smooth(pts);
+    if (pts.length > 1) {
+      const area = `${path} L${pts[pts.length - 1][0]},${zero} L${pts[0][0]},${zero} Z`;
+      s += `<path d="${area}" fill="url(#g${i})" clip-path="url(#pre)"/><path d="${area}" fill="url(#g${i})" opacity=".35" clip-path="url(#post)"/>`;
+      s += `<path d="${path}" fill="none" stroke="${col}" stroke-width="2.4" clip-path="url(#pre)"/>`;
+      s += `<path d="${path}" fill="none" stroke="${col}" stroke-width="2" stroke-dasharray="7 6" clip-path="url(#post)"/>`;
+    }
+    for (const m of p.marks) {
+      if (m.t < t0 || m.t > t1) continue;
+      s += `<circle cx="${x(m.t)}" cy="${y(m.v)}" r="3.5" fill="${col}"/><text x="${x(m.t)}" y="${y(m.v) + (m.v >= 0 ? -8 : 16)}" fill="${col}" font-size="11" text-anchor="middle">${m.txt}</text>`;
+    }
+    s += `<rect x="14" y="${top + rowH / 2 - 16}" width="62" height="30" rx="8" fill="${col}" fill-opacity=".1" stroke="${col}" stroke-width="1.5"/>`;
+    s += `<text x="45" y="${top + rowH / 2 + 5}" fill="${col}" font-size="15" font-weight="600" text-anchor="middle">${p.lv}</text>`;
+    s += `<text x="45" y="${top + rowH / 2 + 30}" fill="#7c8296" font-size="11" text-anchor="middle">${p.role} · ${p.kind}</text>`;
+  });
+  s += `<line x1="${x(vline)}" x2="${x(vline)}" y1="0" y2="${H}" stroke="#fff" stroke-width="1.6" stroke-dasharray="8 7"/>`;
+  if (tab === 'entry' && c.exit_t) s += `<line x1="${x(c.exit_t)}" x2="${x(c.exit_t)}" y1="0" y2="${H}" stroke="#f07ab5" stroke-width="1.2" stroke-dasharray="2 5"/>`;
+  s += '</svg>';
+  host.innerHTML = s;
+}
+
+render();
+</script>
+</body>
+</html>

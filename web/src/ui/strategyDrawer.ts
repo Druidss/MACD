@@ -329,7 +329,7 @@ export function mountStrategyDrawer(
           <input id="bt-sl" type="number" step="50" value="${customParams.stopLossOffset}" />
         </label>
         <button id="bt-rerun" class="tv-btn-primary">重新回测</button>
-        ${import.meta.env.DEV ? '<a class="tv-btn-secondary" target="_blank" rel="noopener" href="/momentum-review.html">BTC / NQ 嵌套背离回放与交割单</a>' : ''}
+        ${import.meta.env.DEV ? '<a class="tv-btn-secondary" target="_blank" rel="noopener" href="/momentum-review.html">BTC / NQ 动态主级别回测单子</a>' : ''}
         <span style="margin-left:auto;font-size:11px;color:#787B86;">样本: ${escapeHtml(testedBars)}</span>
       </div>
       <div class="tv-compare-grid">

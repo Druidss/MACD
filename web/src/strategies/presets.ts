@@ -1,5 +1,4 @@
 import macdPineRaw from '@strategies/MACD.pine?raw';
-import momentumPine from '@strategies/Momentum.pine?raw';
 
 export interface StrategyPreset {
   id: string;
@@ -85,15 +84,6 @@ export const STRATEGY_PRESETS: StrategyPreset[] = [
     entryEma: 26,
     exitEma: 52,
     code: buildStrategyPine(26, 52, 'EMA26/52 + MACD 线段突破策略'),
-  },
-  {
-    id: 'momentum-nested',
-    name: '动能 · 归零轴与嵌套单间背离（BTC / NQ）',
-    shortName: '嵌套背离',
-    description: '日内普通 K 线。长级别 DEA 归轴，中层和内层同向单间背离。15 分钟图对应 16h → 2h → 15m 或 30m。',
-    entryEma: 21,
-    exitEma: 52,
-    code: momentumPine,
   },
   {
     id: 'macd-sub',

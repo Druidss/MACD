@@ -14,7 +14,7 @@ export default defineConfig({
         if (!existsSync(review)) {
           res.statusCode = 404;
           res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-          res.end('请在项目根目录运行 python scripts/momentum_data.py 和 python scripts/replay_momentum.py');
+          res.end('请在项目根目录运行 python scripts/dynamic_review.py');
           return;
         }
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
