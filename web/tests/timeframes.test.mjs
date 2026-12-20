@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DataUnavailableError, NativeRenderer } from '@luxalgo/vela';
+import { FullHistoryProvider, getArchiveBars, timeframeLabel } from '../src/providers/fullHistoryProvider.ts';
+import { chartClock } from '../src/ui/chartClock.ts';
+import { earlierReplayClose, randomReplayTime, replayClose, replayCut } from '../src/ui/replayCalendar.ts';
+import { TvRenderer } from '../src/ui/timeGrid.ts';
+
+async function mockNq(t, datasets) {
+  const timeframes = Object.fromEntries(Object.entries(datasets).map(([tf, rows]) =>
+    [tf, { file: `nq/${tf}.json`, gzip: false, bars: rows.length }]));
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === './manifest.json') return Response.json({ nq: { timeframes } });
+    const tf = /^\.\/nq\/(\w+)\.json$/.exec(url)?.[1];
+    assert.ok(datasets[tf], `Unexpected request: ${url}`);
+    return Response.json(datasets[tf]);
+  });
+  // A page caches its manifest and archives. Give each test its own page's worth of data.
+  const mod = await import(`../src/providers/fullHistoryProvider.ts?${encodeURIComponent(t.name)}`);
+  return { provider: new mod.FullHistoryProvider(), archive: mod.getArchiveBars };
+}
+
+test('90m bars retain complete OHLCV across the Binance 1000-row boundary', async (t) => {
+  const start = Date.UTC(2024, 0, 1);
+  const halfHour = 30 * 60_000;
+  const rows = Array.from({ length: 1002 }, (_, i) => [start + i * halfHour, i + 2, i + 6, i, i + 4, 2]);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const query = new URL(url).searchParams;
+    assert.equal(query.get('interval'), '30m');
+    const from = Number(query.get('startTime'));
+    const to = Number(query.get('endTime'));
+    const page = rows.filter(([time]) => time >= from && time <= to);
+    return Response.json(page.slice(0, Math.min(1000, Number(query.get('limit')))));
+  });
+
+  const provider = new FullHistoryProvider();
+  const bars = await provider.getBars('BTCUSDT', '90m', { from: start, to: rows.at(-1)[0], limit: 334 });
+  assert.equal(bars.length, 334);
+  assert.deepEqual(bars.at(-1), {
+    time: start + 999 * halfHour, open: 1001, high: 1007, low: 999, close: 1005, volume: 6,
+  });
+});
+
+test('calendar months and weeks stay distinct from fixed days and minutes', async (t) => {
+  const start = Date.UTC(2024, 1, 1);
+  const day = 86_400_000;
+  const rows = Array.from({ length: 30 }, (_, i) => [start + i * day, 1, 3, 1, 2, 1]);
+  const { provider } = await mockNq(t, { '1D': rows });
+  const bars = (tf) => provider.getBars('NQ1!', tf, {});
+  const months = await bars('1M');
+  assert.deepEqual(months.map(({ time, volume }) => [time, volume]), [[start, 29], [Date.UTC(2024, 2, 1), 1]]);
+  const marchCut = replayCut({ timeframe: '1M' }, Date.UTC(2024, 2, 31));
+  assert.equal(months.findLast(b => b.time <= marchCut).time, start);
+  const fixed = await bars('30d');
+  assert.equal(fixed[1].time - fixed[0].time, 30 * day);
+  assert.equal((await bars('1w'))[0].time, Date.UTC(2024, 0, 29));
+  assert.equal((await bars('7d'))[0].time, start);
+  assert.deepEqual(['1', '1M', '30D', '7D', '1W'].map(timeframeLabel), ['1m', '1M', '30d', '7d', '1w']);
+});
+
+test('NQ builds minute intervals from exact resolutions and refuses missing seconds', async (t) => {
+  const start = Date.UTC(2026, 0, 4, 23); // Sunday 18:00 NY, including the 45m and 90m anchors.
+  const rows = (minutes) => Array.from({ length: 180 / minutes }, (_, i) =>
+    [start + i * minutes * 60_000, i + 2, i + 4, i + 1, i + 3, 2]);
+  const { provider } = await mockNq(t, { '1': rows(1), '2': rows(2), '5': rows(5) });
+  const info = await provider.getSymbolInfo('NQ1!');
+  assert.equal(info.timeframes.finest, '1');
+  for (const [tf, intervals] of [
+    ['1', 1], ['2', 1], ['3', 3], ['5', 1], ['8', 4],
+    ['10', 2], ['15', 3], ['30', 6], ['45', 9], ['90', 18],
+  ]) {
+    assert.ok(info.timeframes.list.includes(tf));
+    const [bar] = await provider.getBars('NQ=F', `${tf}m`, { from: start, to: start });
+    assert.deepEqual(bar, {
+      time: start, open: 2, high: intervals + 3, low: 1, close: intervals + 2, volume: intervals * 2,
+    });
+  }
+  for (const tf of ['1s', '5s', '10s', '15s', '30s']) {
+    assert.ok(!info.timeframes.list.includes(tf.toUpperCase()));
+    await assert.rejects(provider.getBars('NQ1!', tf, { limit: 1 }), DataUnavailableError);
+  }
+});
+
+test('NQ only enables seconds from imported observations, without filling gaps', async (t) => {
+  const start = Date.UTC(2026, 0, 5);
+  const { provider } = await mockNq(t, { '1S': [
+    [start, 10, 13, 9, 11, 5],
+    [start + 4000, 11, 14, 10, 14, 6],
+    [start + 62000, 12, 12, 10, 11, 2],
+  ] });
+  const info = await provider.getSymbolInfo('NQ1!');
+  assert.equal(info.timeframes.finest, '1S');
+  const bars = await provider.getBars('NQ1!', '5s', {});
+  assert.deepEqual(bars, [
+    { time: start, open: 10, high: 14, low: 9, close: 14, volume: 11 },
+    { time: start + 60000, open: 12, high: 12, low: 10, close: 11, volume: 2 },
+  ]);
+});
+
+test('NQ 18h and 90m follow NY sessions across DST and stop at the shortened last bar', async (t) => {
+  const hour = 3_600_000;
+  const opens = [Date.UTC(2025, 2, 6, 23), Date.UTC(2025, 2, 9, 22)];
+  const rows = n => opens.flatMap(start => Array.from({ length: 24 * n }, (_, i) =>
+    [start + i * hour / n, 10, 12, 9, 11, 1]));
+  const { provider } = await mockNq(t, { '60': rows(1), '15': rows(4), '5': [] });
+  const halfHours = await provider.getBars('NQ1!', '30', {});
+  for (const [tf, span, count, tail] of [['1080', 18, 2, 5], ['90', 1.5, 16, 2]]) {
+    const bars = await provider.getBars('NQ1!', tf, {});
+    const cell = { symbol: 'CME:NQ1!', timeframe: tf, chart: { data: { resolve: () => ({ ticker: 'NQ1!' }) } } };
+    assert.equal(bars.length, count * 2);
+    for (const [i, start] of opens.entries()) {
+      const last = bars[(i + 1) * count - 1];
+      assert.equal(bars[i * count].time, start);
+      assert.equal(last.time, start + (count - 1) * span * hour);
+      assert.equal(last.volume, tail);
+      const close = replayClose(cell, last.time);
+      assert.equal(close, start + 23 * hour);
+      assert.ok(replayCut(cell, close - 1) < last.time);
+      assert.ok(replayCut(cell, close) >= last.time);
+      const cut = replayCut(cell, close, '30');
+      assert.equal(halfHours.findLast(b => b.time <= cut).time, start + 22.5 * hour);
+      const daily = Math.ceil(start / 86_400_000) * 86_400_000;
+      assert.equal(replayClose(cell, daily, '1D'), close);
+      assert.ok(replayCut(cell, close - 1, '1D') < daily);
+      assert.ok(replayCut(cell, close, '1D') >= daily);
+    }
+  }
+});
+
+test('mixed replay gives the NQ close a separate step before the next BTC close', () => {
+  const at = hour => Date.UTC(2026, 11, 15, hour);
+  const cell = (ticker, timeframe, hour) => ({ chart: {
+    data: { resolve: () => ({ ticker }) }, market: { timeframe },
+    replay: { state: { nextTime: at(hour) } },
+  } });
+  const grid = [cell('NQ1!', '1080', 17), cell('NQ1!', '1D', 0), cell('BTCUSDT', '180', 21)];
+  assert.equal(earlierReplayClose(grid), at(22));
+  assert.equal(earlierReplayClose([...grid, cell('BTCUSDT', '60', 21)]), undefined);
+  assert.equal(earlierReplayClose([...grid, cell('BTCUSDT', '30', 21)]), undefined);
+});
+
+test('gold reads only the needed annual shards and never substitutes Binance for missing periods', async t => {
+  const times = [2022, 2023, 2024].map(year => Date.UTC(year, 11, 30, 12));
+  const parts = times.map((time, i) => ({
+    file: `xau/${i}`, startUtc: new Date(time).toISOString(), endUtc: new Date(time).toISOString(), bars: 1,
+  }));
+  const files = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === './manifest.json') return Response.json({ xau: { timeframes: { '5': { parts, startUtc: parts[0].startUtc } } } });
+    assert.match(url, /^\.\/xau\/[12]$/);
+    files.push(url);
+    return Response.json([[times[Number(url.at(-1))], 10, 14, 9, 12, 0]]);
+  });
+  const mod = await import(`../src/providers/fullHistoryProvider.ts?${encodeURIComponent(t.name)}`);
+  const provider = new mod.FullHistoryProvider();
+  const bars = await provider.getBars('XAUUSD', '5m', { limit: 2 });
+  assert.deepEqual(bars.map(b => b.time), times.slice(1));
+  assert.equal((await provider.getBars('XAU', '15m', { to: times[1], limit: 1 }))[0].time, times[1]);
+  assert.deepEqual(files, ['./xau/2', './xau/1']);
+  for (const tf of ['1s', '1m', '8m']) {
+    await assert.rejects(provider.getBars('XAUUSD', tf, {}), DataUnavailableError);
+  }
+});
+
+test('failed archive reads can retry and a corrected candle reloads even when count is unchanged', async t => {
+  const start = Date.UTC(2026, 0, 4, 23);
+  let attempts = 0, revision = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === './manifest.json') return Response.json({ nq: { timeframes: {
+      '15': { file: 'nq/15.json', bars: 6, updatedAt: String(revision) },
+    } } });
+    if (++attempts === 1) return new Response('', { status: 503 });
+    return Response.json(Array.from({ length: 6 }, (_, i) => [start + i * 900_000, 10, 13, 9, 10 + revision, 1]));
+  });
+  const mod = await import(`../src/providers/fullHistoryProvider.ts?${encodeURIComponent(t.name)}`);
+  const read = () => mod.getArchiveBars('NQ1!', '90m', {});
+  await assert.rejects(read(), /503/);
+  assert.equal((await read())[0].close, 10);
+  revision++;
+  assert.deepEqual([...(await mod.reloadArchives()).changed], ['NQ:15']);
+  assert.equal((await read())[0].close, 11);
+  assert.equal((await mod.reloadArchives()).changed.size, 0);
+  await read();
+  assert.equal(attempts, 3);
+});
+
+test('random replay draws real candles inside shared history, excluding gaps, bad bars and the last bar', async () => {
+  const h = 3_600_000, start = Date.UTC(2024, 0, 1);
+  const bars = [0, 1, 3, 6, 7].map(i => ({ time: start + i * h, open: 10, high: 11, low: i === 6 ? 0 : 9, close: 10 }));
+  const data = { resolve: () => ({ ticker: 'TEST', provider: 'test' }), providerInstance: () => ({ getBars: () => bars }) };
+  const cell = (first, last) => ({ symbol: 'TEST', timeframe: '60', chart: { data, replay: {
+    bounds: { first: start + first * h, last: start + last * h },
+  } } });
+  const ref = cell(0, 7);
+  assert.equal(await randomReplayTime(ref, [ref, cell(2, 8)]), bars[2].time);
+  await assert.rejects(randomReplayTime(ref, [ref, cell(8, 12)]), /没有共同/);
+});
+
+test('replay dates use chart time, including seconds and a change of UTC day', () => {
+  const shanghai = chartClock('Asia/Shanghai');
+  const instant = Date.UTC(2024, 1, 29, 16, 5, 42);
+  assert.equal(shanghai.format(instant), '2024-03-01T00:05:42');
+  assert.equal(shanghai.parse('2024-03-01', '00:05:42'), instant);
+  assert.equal(chartClock('UTC').parse('2024-02-29', '16:05'), instant - 42_000);
+});
+
+test('replay rejects missing DST times and resolves repeated times to the first bar', () => {
+  const ny = chartClock('America/New_York');
+  assert.equal(ny.parse('2024-03-10', '02:30'), null);
+  assert.equal(ny.parse('2024-03-10', '03:30'), Date.UTC(2024, 2, 10, 7, 30));
+  assert.equal(ny.parse('2024-11-03', '01:30'), Date.UTC(2024, 10, 3, 5, 30));
+});
+
+test('replay context uses real archived bars before the cut, not live-only history', async (t) => {
+  const hour = 3_600_000;
+  const friday = Date.UTC(2024, 0, 5, 17);
+  const monday = Date.UTC(2024, 0, 7, 23);
+  const rows = [friday, friday + hour, friday + 2 * hour, friday + 3 * hour, monday, monday + hour]
+    .map((time) => [time, 1, 2, 0, 1, 1]);
+  const { archive, provider } = await mockNq(t, { '60': rows });
+  const range = { to: monday, limit: 2 };
+  const context = await archive('NQ1!', '2h', range);
+  assert.deepEqual(context.map((bar) => bar.time), [friday + 2 * hour, monday]);
+  await assert.rejects(provider.getBars('NQ1!', '90m', range), DataUnavailableError);
+  assert.equal(await getArchiveBars('BTCUSDT', '90m', range), null);
+});
+
+test('panning skips duplicate readouts but preserves price, live bar, indicator and cursor changes', (t) => {
+  let move;
+  t.mock.method(NativeRenderer.prototype, 'onCrosshairMove', (callback) => {
+    move = callback;
+    return () => {};
+  });
+  const received = [];
+  new TvRenderer().onCrosshairMove((event) => received.push(event));
+  const start = {
+    time: 60_000, price: 102, paneId: 'price', paneKind: 'price',
+    ohlc: { time: 60_000, open: 100, high: 103, low: 99, close: 101, volume: 7 },
+    values: new Map([['DIF', 1]]),
+  };
+  const vertical = { ...start, price: 103 };
+  const tick = { ...vertical, ohlc: { ...start.ohlc, volume: 8 } };
+  const indicator = { ...tick, values: new Map([['DIF', 2]]) };
+  const leave = { time: null, price: null, ohlc: null, values: new Map() };
+  move(start);
+  move(structuredClone(start));
+  move(vertical);
+  move(tick);
+  move(indicator);
+  move(leave);
+  move(indicator);
+  assert.deepEqual(received, [start, vertical, tick, indicator, leave, indicator]);
+});

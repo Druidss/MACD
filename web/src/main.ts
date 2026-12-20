@@ -2,18 +2,38 @@ import './styles/tv-style.css';
 
 import { registerLocale, registerTheme } from '@luxalgo/vela';
 import zhHans from '@luxalgo/vela/locales/zh-Hans';
-import { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { getDrawingType, registerDrawingType } from '@luxalgo/vela/plugin';
+import { decodeState, encodeState, memoryStorageAdapter, registerLayout, VelaWorkspace } from '@luxalgo/vela/workspace';
+import { localStorageAdapter } from '@luxalgo/vela/widget';
 import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 
-import { FullHistoryProvider, type LiveFeedStatus } from './providers/fullHistoryProvider';
-import { STRATEGY_PRESETS } from './strategies/presets';
+import { FullHistoryProvider, TIMEFRAMES, type LiveFeedStatus } from './providers/fullHistoryProvider';
+import { PRICE_EMA, STRATEGY_PRESETS } from './strategies/presets';
 import { tvDarkTheme, tvLightTheme } from './theme/tvTheme';
+import { mountChartReplay } from './ui/chartReplay';
+import { mountChartToolbar } from './ui/chartToolbar';
 import { mountStrategyDrawer, type StrategyDrawerController } from './ui/strategyDrawer';
+import { TvRenderer } from './ui/timeGrid';
 
 // 1. Register Simplified Chinese locale & TradingView Supercharts Dark/Light themes
 registerLocale(zhHans);
 registerTheme({ id: 'tv-dark', label: 'TradingView Dark', theme: tvDarkTheme });
 registerTheme({ id: 'tv-light', label: 'TradingView Light', theme: tvLightTheme });
+
+// Keep Vela's vertical-line geometry and persistence, but expose its text editor up front.
+const verticalLine = getDrawingType('vline');
+if (!verticalLine) throw new Error('Missing Vela vertical line tool');
+registerDrawingType({
+  ...verticalLine,
+  label: '垂直线',
+  placementHint: '单击放置垂直线，选中后点 T 添加文字',
+  create: (init) => {
+    const line = verticalLine.create(init);
+    const schema = line.schema();
+    line.schema = () => ({ ...schema, textIsContent: true });
+    return line;
+  },
+});
 
 const velaRoot = document.getElementById('vela-root');
 const drawerEl = document.getElementById('bottom-drawer');
@@ -26,49 +46,112 @@ if (!velaRoot || !drawerEl || !resizerEl) {
 let drawerCtrl: StrategyDrawerController | null = null;
 const pendingStatus: { status: LiveFeedStatus; detail: string } = {
   status: 'ws',
-  detail: 'BTCUSDT 1H · 正在连接 Binance 实时流',
+  detail: 'BTCUSDT 1h · 正在连接 Binance 实时流',
 };
 
 const fullHistoryProvider = new FullHistoryProvider({
   onStatus(status, detail) {
+    if (pendingStatus.status === status && pendingStatus.detail === detail) return;
     pendingStatus.status = status;
     pendingStatus.detail = detail;
     drawerCtrl?.setFeedStatus(status, detail);
   },
 });
 
+function chartBackend(): 'auto' | 'canvas2d' {
+  // Chrome can expose software WebGL2, where uploading the Pine overlay stalls each pan frame.
+  const gl = document.createElement('canvas').getContext('webgl2', {
+    failIfMajorPerformanceCaveat: true, antialias: false, depth: false,
+  });
+  if (!gl) return 'canvas2d';
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return 'auto';
+}
+
 // 2. Mount VelaWorkspace styled after TradingView Supercharts Dark
+const params = new URLSearchParams(location.search);
+const practice = params.get('replay') === '5';
+const markets: Record<string, string> = {
+  'NQ1!': 'CME:NQ1!', XAUUSD: 'SPOT:XAUUSD', ETHUSDT: 'BINANCE:ETHUSDT',
+  SOLUSDT: 'BINANCE:SOLUSDT', BNBUSDT: 'BINANCE:BNBUSDT',
+};
+const ticker = params.get('market') ?? '';
+const practiceSymbol = Object.hasOwn(markets, ticker) ? markets[ticker] : 'BTC:BTCUSDT';
+const fivePeriods = ['6D', '1D', '720', '360', '180'];
+registerLayout({
+  id: 'five-replay', label: '五图 · 上三下二',
+  cols: [1, 1, 1, 1, 1, 1], rows: [1, 1],
+  areas: ['a a b b c c', 'd d d e e e'],
+  cells: Array.from('abcde', (area, i) => ({ id: `c${i + 1}`, area })),
+});
+const storage = practice ? memoryStorageAdapter() : localStorageAdapter();
+const previousOverlay = STRATEGY_PRESETS.find(p => p.id === 'ema21-52')!.name;
 const workspace = new VelaWorkspace(velaRoot, {
   layout: '1',
   symbol: 'BTC:BTCUSDT',
   timeframe: '60',
   bars: 2000,
   live: true,
+  renderer: TvRenderer,
+  nativeBackend: chartBackend(),
   theme: tvDarkTheme,
   locale: 'zh-Hans',
+  messages: {
+    'widget.timeframe.short.days': '{n}d',
+    'widget.timeframe.short.weeks': '{n}w',
+    'widget.topbar.screenshot': '下载截图 (Ctrl+Shift+S)',
+  },
   upColor: '#089981',
   downColor: '#F23645',
   volume: true,
   statusline: true,
   watermark: true,
   bottombar: true,
-  sidebar: true,
+  sidebar: false,
+  topbar: { right: ['actions', 'alerts', 'screenshot', 'fullscreen'] },
   drawingToolbar: true,
   persist: 'macd-tv-supercharts-v1',
-  timeframes: ['15', '60', '120', '240', '360', '720', '1D', '2D', '4D', '1W'],
+  timeframes: TIMEFRAMES,
+  storage: {
+    ...storage,
+    get(key) {
+      const raw = storage.get(key);
+      const saved = typeof raw === 'string' ? decodeState(raw) : null;
+      if (saved?.ext?.tvPriceEmaInitialized) return raw;
+      for (const cell of saved?.charts ?? []) {
+        if (!cell.indicators) continue;
+        const ledger = cell.indicators.manifest.filter(e => (typeof e === 'string' ? e : e.name) !== previousOverlay);
+        if (!ledger.some(e => (typeof e === 'string' ? e : e.name) === PRICE_EMA.name)) ledger.unshift(PRICE_EMA.name);
+        cell.indicators.manifest = ledger;
+      }
+      return encodeState({
+        version: 1, layout: practice ? 'five-replay' : '1',
+        charts: practice ? fivePeriods.map((timeframe, i) => ({
+          id: `c${i + 1}`, symbol: practiceSymbol, timeframe, bars: 2000,
+        })) : [],
+        ...saved,
+        ext: { ...saved?.ext, tvTimeframesInitialized: true, tvPriceEmaInitialized: true },
+        // Vela omits an empty favorites array, including when the user removed the last star.
+        timeframeFavorites: saved?.ext?.tvTimeframesInitialized ? saved.timeframeFavorites
+          : saved?.timeframeFavorites ?? TIMEFRAMES.filter((tf) => tf !== '1W' && tf !== '1M'),
+      });
+    },
+  },
   providers: {
     archive: () => fullHistoryProvider,
   },
   engines: {
     pine: () => new PineWorkerEngine(),
   },
-  indicators: STRATEGY_PRESETS.map((preset) => ({
-    name: preset.name,
-    language: 'pine',
-    script: preset.code,
-    enabled: preset.id === 'ema21-52' || preset.id === 'macd-sub',
-  })),
+  indicators: [
+    { ...PRICE_EMA, language: 'pine', enabled: true },
+    ...STRATEGY_PRESETS.filter(p => p.id !== 'ema21-52').map(p => ({
+      name: p.name, language: 'pine', script: p.code, enabled: p.id === 'macd-sub',
+    })),
+  ],
 });
+mountChartToolbar(workspace);
+mountChartReplay(workspace, practice, () => drawerCtrl?.scheduleRefresh());
 
 // 3. Mount TradingView-style bottom Strategy Tester, Trade List & Pine Editor
 drawerCtrl = mountStrategyDrawer(drawerEl, resizerEl, workspace);

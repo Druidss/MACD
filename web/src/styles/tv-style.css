@@ -85,6 +85,212 @@ body {
   height: 100%;
 }
 
+/* Keep changing OHLC text off the chart-sized overlay during pointer movement. */
+.vela-statusline {
+  will-change: transform;
+}
+
+.vela-widget-symbol[data-icon]::before {
+  content: '';
+  flex: 0 0 20px;
+  height: 20px;
+  background: var(--tv-symbol-icon) center / contain no-repeat;
+}
+
+.vela-widget-topbar {
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.vela-widget-topbar > :not(.vela-widget-tf-group) {
+  flex-shrink: 0;
+}
+
+.vela-widget-tf-group,
+.vela-widget-tf-chips {
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.vela-widget-tf-chips {
+  gap: 1px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.vela-widget-tf-caret,
+.vela-widget-tf-chips .vela-widget-tf {
+  flex: none;
+}
+
+.vela-widget-tf-chips .vela-widget-tf {
+  padding-inline: clamp(3px, 1vw - 10px, 7px);
+  font-size: clamp(12px, 0.9vw, 13px);
+  font-weight: 500;
+}
+
+.vela-widget-tf-chips .vela-widget-tf[data-current='1'] {
+  background: var(--tv-bg-elevated);
+  color: #fff;
+  border-radius: 5px;
+}
+
+.vela-widget-tf:focus-visible {
+  outline: 1px solid var(--tv-accent);
+  outline-offset: -1px;
+}
+
+@media (max-width: 1300px) {
+  .vela-widget-topbar {
+    gap: 2px;
+    padding-inline: 4px;
+  }
+
+  .vela-widget-topbar .vela-sep {
+    display: none;
+  }
+
+  .vela-widget-topbar :is(.vela-widget-symbol, .vela-widget-style, .vela-widget-indicators, .vela-widget-action-left) {
+    padding-inline: 5px;
+  }
+}
+
+.vela-workspace:has(.tv-replay) [data-action-id='chart.replay'] {
+  color: #fff;
+  background: var(--tv-accent);
+}
+
+.tv-replay,
+.tv-replay-controls:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.tv-replay {
+  flex-wrap: wrap;
+  padding: 5px;
+  border-top: 1px solid var(--tv-border);
+  background: var(--tv-bg-canvas);
+  color: var(--tv-text-primary);
+  font-size: 12px;
+}
+
+.tv-replay [data-preset],
+.tv-replay [data-random] {
+  color: #8eb6ff;
+}
+
+.tv-replay [data-cell] {
+  max-width: 174px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-replay :disabled,
+.tv-drawer-header [data-refresh]:disabled {
+  opacity: .65;
+  cursor: progress;
+}
+
+.tv-replay-count {
+  min-width: 90px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.tv-replay-hint {
+  white-space: normal;
+}
+
+.tv-replay [data-calendar]:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tv-replay [data-calendar][aria-expanded='true'],
+.tv-replay-calendar .vela-date-picker-day[data-checked] {
+  background: var(--tv-accent);
+  color: #fff;
+}
+
+.tv-replay-calendar {
+  width: min(264px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--tv-border);
+  border-radius: 8px;
+  background: var(--tv-bg-panel);
+  box-shadow: 0 6px 24px #0005;
+  color: var(--tv-text-primary);
+  font: 12px var(--tv-font);
+}
+
+.tv-replay-calendar form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.tv-replay-calendar-head,
+.tv-replay-fields {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tv-replay-calendar .vela-date-picker {
+  justify-self: center;
+}
+
+.tv-replay-fields input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--tv-border);
+  border-radius: 4px;
+  background: var(--tv-bg-canvas);
+  color: var(--tv-text-primary);
+  color-scheme: dark;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-replay-fields input[type='time'] {
+  flex: 0 0 56%;
+}
+
+.tv-replay-calendar [role='alert'] {
+  color: var(--tv-warn);
+}
+
+.tv-replay-calendar [role='alert']:empty {
+  display: none;
+}
+
+@media (max-width: 1250px) {
+  .tv-replay,
+  .tv-replay-controls:not([hidden]) {
+    gap: 4px;
+  }
+
+  .tv-replay :is(button, select) {
+    padding-inline: 5px;
+  }
+}
+
+@media (max-width: 1050px) {
+  .tv-replay-count {
+    display: none;
+  }
+}
+
 /* Splitter bar between chart and bottom dock */
 .tv-drawer-resizer {
   height: 4px;
@@ -118,6 +324,7 @@ body {
 
 .tv-drawer-header {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   height: 36px;
@@ -185,6 +392,32 @@ body {
   flex-shrink: 0;
 }
 
+.tv-drawer-header .vela-widget-bottombar {
+  height: 26px;
+  padding: 0;
+  border: none;
+  color: var(--tv-text-primary);
+  white-space: nowrap;
+}
+
+.tv-drawer-header .vela-bb-range,
+.tv-drawer-header .vela-bb-spacer,
+.vela-mobilebar .vela-mb-settings {
+  display: none;
+}
+
+.tv-drawer-header .vela-bb-tz,
+.tv-drawer-header .vela-bb-settings {
+  margin: 0;
+  border-radius: 4px;
+  color: var(--tv-text-primary);
+}
+
+.tv-drawer-header .vela-bb-tz:hover,
+.tv-drawer-header .vela-bb-settings:hover {
+  background: var(--tv-bg-hover);
+}
+
 .tv-status-pill {
   display: inline-flex;
   align-items: center;
@@ -197,6 +430,48 @@ body {
   background: var(--tv-bg-panel);
   border: 1px solid var(--tv-border);
   color: var(--tv-text-secondary);
+}
+
+.tv-status-pill > :last-child {
+  max-width: 26vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-app-shell:has(.tv-replay) :is(.tv-status-pill, [data-refresh], .tv-quote),
+.tv-app-shell:has(.tv-replay) .tv-bottom-drawer:has([data-tab='tester'].active, [data-tab='trades'].active) .tv-drawer-body {
+  display: none;
+}
+
+.tv-sync-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  padding-bottom: 8px;
+  overflow-wrap: anywhere;
+  color: var(--tv-text-secondary);
+}
+
+.tv-drawer-header [data-refresh].error {
+  color: var(--tv-warn);
+}
+
+@media (max-width: 1000px) {
+  .tv-status-pill > :last-child {
+    display: none;
+  }
+
+  .tv-drawer-header,
+  .tv-drawer-header-right {
+    gap: 4px;
+  }
+
+  .tv-drawer-header,
+  .tv-tab-btn {
+    padding-inline: 6px;
+  }
 }
 
 .tv-status-dot {

@@ -8,59 +8,130 @@
   :root { --bg:#0a0c16; --panel:#10131f; --line:#232838; --text:#d6d9e2; --muted:#7c8296; --bull:#22c39a; --bear:#f2545b; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:13px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; display:flex; height:100vh; overflow:hidden; }
-  aside { width:360px; border-right:1px solid var(--line); display:flex; flex-direction:column; }
+  body > aside { width:clamp(282px,28vw,360px); border-right:1px solid var(--line); display:flex; flex-direction:column; }
   header { padding:14px 16px 10px; border-bottom:1px solid var(--line); }
   h1 { font-size:15px; margin:0 0 4px; }
-  .muted { color:var(--muted); font-size:12px; }
+  .muted { color:#989fb5; font-size:12px; }
+  body:not(.numbers) .figures { display:none; }
+  label { cursor:pointer; }
+  input { vertical-align:middle; accent-color:#4b6bff; }
   .filters { display:flex; gap:6px; margin-top:10px; flex-wrap:wrap; }
   .filters button { background:var(--panel); color:var(--muted); border:1px solid var(--line); border-radius:4px; padding:3px 9px; cursor:pointer; font:inherit; font-size:12px; }
   .filters button.on { color:#fff; border-color:#4b6bff; background:#1a2246; }
-  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:10px; }
+  .stats { display:grid; grid-template-columns:repeat(2,1fr); gap:6px; margin-top:10px; }
   .stat { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
   .stat b { display:block; font-size:14px; }
+  .returns { border-top:1px solid var(--line); padding:9px 14px; font-variant-numeric:tabular-nums; }
+  .returns .row { margin-top:4px; }
+  .gain { font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .probe { padding:10px 16px; background:#10192b; border-bottom:1px solid var(--line); }
   #list { overflow:auto; flex:1; }
-  .item { padding:9px 16px; border-bottom:1px solid #161a28; cursor:pointer; }
+  .item { display:block; width:100%; padding:10px 16px; text-align:left; font:inherit; color:inherit; border:0; background:none; border-bottom:1px solid #161a28; cursor:pointer; }
   .item:hover { background:#141828; }
   .item.on { background:#18203c; border-left:3px solid #4b6bff; padding-left:13px; }
-  .row { display:flex; justify-content:space-between; gap:8px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .tag { font-size:11px; padding:0 6px; border-radius:3px; border:1px solid var(--line); color:var(--muted); }
   .pos { color:var(--bull); } .neg { color:var(--bear); }
-  main { flex:1; overflow:auto; padding:18px 24px 40px; }
+  main { flex:1; min-width:0; overflow:auto; padding:18px clamp(12px,2vw,32px) 40px; }
   .chips { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0 10px; }
   .chip { border:1.5px solid; border-radius:7px; padding:1px 9px; font-weight:600; }
   .arrow { color:var(--muted); }
   .lines { margin:0 0 12px; padding-left:18px; color:#c2c6d3; }
   .lines li { margin:2px 0; }
-  .tabs { display:flex; gap:4px; margin:12px 0 6px; }
-  .tabs button { background:none; border:none; color:var(--muted); font:inherit; padding:4px 10px; cursor:pointer; border-bottom:2px solid transparent; }
-  .tabs button.on { color:#fff; border-color:#4b6bff; }
-  svg { display:block; width:100%; }
-  .blocked { margin-top:24px; border-top:1px solid var(--line); padding-top:10px; }
-  .note { color:var(--muted); font-size:12px; margin-top:16px; max-width:900px; }
+  .rules { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; background:var(--panel); padding:11px 14px; border-radius:8px; margin:10px 0; }
+  .rules dt { color:#929ab4; }
+  .rules dd { margin:0; }
+  .tabs { display:flex; align-items:center; gap:4px; margin:12px 0 8px; flex-wrap:wrap; }
+  .tabs button, .tabs a { background:none; border:none; color:#a4acc4; font:inherit; padding:5px 9px; cursor:pointer; border-bottom:2px solid transparent; text-decoration:none; }
+  .tabs .on { color:#fff; border-color:var(--accent); }
+  .tabs .jump { margin-left:auto; background:#264edd; color:white; border-radius:5px; }
+  .tabs :is(button,a):hover { background:#28375d; color:white; }
+  a { color:#8da6ff; text-decoration:none; }
+  #chart svg { display:block; width:100%; }
+  #chart { background:var(--panel); border-radius:8px; overflow:hidden; cursor:crosshair; }
+  details { margin-top:14px; border-top:1px solid var(--line); padding:10px 0; color:#a4acc4; }
+  summary { cursor:pointer; margin-bottom:8px; }
+  body.split > aside { display:none; }
+  body.split main { display:flex; flex-direction:column; padding:0; }
+  .split .tabs { padding:0 10px; margin:5px 0; }
+  #quad { flex:1; min-height:340px; }
+  .pane-role { position:absolute; top:8px; left:9px; z-index:3; display:flex; align-items:center; gap:6px; font-weight:600; padding:3px 6px; border-radius:4px; background:#0d1223da; pointer-events:none; }
+  .pane-role img { width:17px; height:17px; }
+  [role=alert] { padding:18px; color:#ff9da1; }
+  @media (max-width:760px) {
+    body:not(.split) { flex-direction:column; }
+    body > aside { width:100%; max-height:40vh; overflow:auto; border-bottom:1px solid var(--line); }
+    #list { min-height:62px; }
+    #chart { overflow-x:auto; }
+    #chart svg { min-width:580px; }
+  }
 </style>
 </head>
 <body>
 <aside>
   <header>
-    <h1>动态主级别 · 回测单子</h1>
-    <div class="muted" id="meta"></div>
+    <div class="row"><h1>动能复盘</h1><label class="muted"><input type="checkbox" id="numbers"> 成交数据</label></div>
+    <div class="muted figures" id="meta"></div>
     <div class="filters" id="mf"></div>
     <div class="filters" id="kf"></div>
-    <div class="stats" id="stats"></div>
+    <div class="stats figures" id="stats"></div>
   </header>
   <div id="list"></div>
+  <footer class="returns" id="returns"></footer>
 </aside>
 <main id="detail"></main>
 <script>
 const D = __DATA__;
 const COLORS = ['#3b9dff', '#a66bff', '#f5e14b', '#f07ab5'];
-let market = '全部', kind = 0, cur = null, tab = 'entry';
+const params = new URLSearchParams(location.search);
+const byId = new Map(D.cards.map(c => [c.id, c]));
+const linked = byId.get(params.get('trade'));
+let market = '全部', kind = linked?.kind === 3 ? 3 : ['1', '2', '3'].includes(params.get('book')) ? Number(params.get('book')) : 0;
+let cur = linked?.id, tab = params.get('at') || 'entry';
 
 const fmt = m => { const d = new Date(m * 60000); return d.toISOString().slice(0, 16).replace('T', ' '); };
 const pct = v => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
+const gain = v => v === null ? '—' : `<b class="gain ${v >= 0 ? 'pos' : 'neg'}">${pct(v)}</b>`;
+const shortRule = '三层是归轴后再起的走势、第一代单间、末圈内嵌套。反抽走底才短多，反弹走顶才短空；不在首次归轴时进，也不要求每层三圈。';
+document.getElementById('numbers').onchange = e => document.body.classList.toggle('numbers', e.target.checked);
+
+function stages(c) {
+  const entry = { stack:c.stack, price:c.price, path:c.path, return_t:c.return_t, phase_t:c.phase_t };
+  const retest = c.phase === 'start' || c.phase === 'end';
+  return [
+    { ...entry, id:'entry', label:'入场', color:'#eef3ff', t:c.entry_t },
+    { ...entry, id:'structure', label:retest ? '分立复测' : '嵌套定位', color:'#51d6c3', t:c.extreme,
+      start:c.start, viaStart:c.via_start, startLabel:retest ? '初测' : `外层 U${c.outer || 2} 起点` },
+    ...(c.reaction ? [{ ...c.reaction, id:'reaction', label:`${c.reaction.lv} ${c.reaction.label}`, color:'#ba9bff', t:c.entry_t }] : []),
+    ...(c.hidden ? [{ ...c.hidden, id:'hidden', label:'隐形再抽', color:'#ba9bff' }] : []),
+    ...c.transfers.map(x => ({ ...x, id:`to-${x.lv}`, label:`${x.lv} 接管`, color:'#ffbc53' })),
+    { id:'exit', label:c.open ? '持仓跟踪' : '离场', color:c.open ? '#77caff' : '#f07ab5',
+      t:c.exit_t || c.mark_t, stack:c.exit_stack, price:c.exit_price, path:c.exit_path },
+  ];
+}
+
+function href(c, at, split = false) {
+  const url = new URL(split && location.protocol === 'file:' ? 'http://127.0.0.1:5173/momentum-review.html' : location.href);
+  url.search = new URLSearchParams({ trade:c.id, at });
+  if (split) url.searchParams.set('split', '1');
+  return url.href;
+}
+
+function markers(views, focus) {
+  const unique = new Map();
+  if (focus.return_t) unique.set(focus.return_t, { t:focus.return_t, label:'慢线归带', color:'#ff9800' });
+  if (focus.phase_t) unique.set(focus.phase_t, { t:focus.phase_t, label:'快线再起', color:'#a66bff' });
+  const structure = views.find(v => v.id === 'structure');
+  if (focus.id === 'entry' || focus === structure) {
+    if (structure.viaStart) unique.set(structure.viaStart, { t:structure.viaStart, label:'第一代再离轴', color:'#a66bff' });
+    unique.set(structure.start, { t:structure.start, label:structure.startLabel, color:'#ffcf66' });
+  }
+  for (const v of [...views, views[0], focus]) unique.set(v.t, { t:v.t, label:v.label, color:v.color });
+  return [...unique.values()];
+}
 
 function filtered() {
-  return D.cards.filter(c => (market === '全部' || c.market === market) && (!kind || c.kind === kind));
+  return D.cards.filter(c => (market === '全部' || c.market === market) && (kind ? c.kind === kind : c.kind !== 3));
 }
 
 function buttons(el, opts, get, set) {
@@ -75,59 +146,120 @@ function buttons(el, opts, get, set) {
 }
 
 function render() {
-  document.getElementById('meta').textContent = `回测区间 ${D.meta.start} 至 ${D.meta.generated} UTC · 单子独立统计`;
+  document.getElementById('meta').textContent = `${D.meta.start} 至 ${D.meta.generated} UTC · 收益按品种分算，只计已平，未扣费`;
   buttons(document.getElementById('mf'), [['全部', '全部'], ['BTC', 'BTC'], ['NQ', 'NQ']], () => market, v => market = v);
-  buttons(document.getElementById('kf'), [[0, '两种形态'], [1, '形态一 · 反抽 / 反弹'], [2, '形态二 · 反手 / 内部背离']], () => kind, v => kind = v);
+  buttons(document.getElementById('kf'), [[0, '主账'], [1, '形态一'], [2, '形态二'], [3, '形态三 · 短线']], () => kind, v => kind = v);
   const list = filtered();
   const closed = list.filter(c => !c.open);
   const wins = closed.filter(c => c.pct > 0).length;
-  const sum = list.reduce((a, c) => a + c.pct, 0);
+  const symbols = Object.keys(D.meta.returns).filter(symbol => market === '全部' || market === symbol);
+  const book = ['主账', '形态一', '形态二', '短线独立账'][kind];
+  document.getElementById('returns').innerHTML =
+    `<div class="muted">${book} · 只计已平，未扣费</div>` + symbols.map(symbol => {
+      const r = D.meta.returns[symbol][kind];
+      return `<div class="row"><b>${symbol}</b><span>简单 ${gain(r.simple)}</span><span>滚仓 ${gain(r.compound)}</span></div>`;
+    }).join('');
   document.getElementById('stats').innerHTML =
-    `<div class="stat">单子<b>${list.length}</b></div>` +
-    `<div class="stat">胜率<b>${closed.length ? Math.round(wins / closed.length * 100) + '%' : '—'}</b></div>` +
-    `<div class="stat">均值<b class="${sum >= 0 ? 'pos' : 'neg'}">${list.length ? pct(sum / list.length) : '—'}</b></div>` +
-    `<div class="stat">合计<b class="${sum >= 0 ? 'pos' : 'neg'}">${pct(sum)}</b></div>`;
+    `<div class="stat">已平 / 总单<b>${closed.length} / ${list.length}</b></div>` +
+    `<div class="stat">已平胜率<b>${closed.length ? Math.round(wins / closed.length * 100) + '%' : '—'}</b></div>`;
   const el = document.getElementById('list');
   el.innerHTML = '';
+  for (const [key, p] of Object.entries(D.meta.probes)) {
+    if (kind !== p.kind || !symbols.includes(p.market)) continue;
+    const url = new URL(location.protocol === 'file:' ? 'http://127.0.0.1:5173/momentum-review.html' : location.href);
+    url.search = new URLSearchParams({ probe:key });
+    const why = p.why || `18h 归带再起，90m ${p.outer} 次${p.direction}。末次与 ${p.overlaps} 圈 30m 重叠，${p.inside} 圈从内部起。${p.confirmed ? '已确认' : '未确认'}同一拐点的两层背离`;
+    el.insertAdjacentHTML('beforeend', `<div class="probe"><b>${p.why ? '#' + key : p.market} · ${p.path}</b>
+      <div>${why}。</div><span class="muted">观察，不计收益</span>
+      <a href="${url.href}" target="_blank" rel="noopener">四图核对 ↗</a></div>`);
+  }
+  if (!list.some(c => c.id === cur)) {
+    cur = list[0]?.id;
+    tab = 'entry';
+  }
   for (const c of list) {
-    const d = document.createElement('div');
+    const d = document.createElement('button');
     d.className = 'item' + (cur === c.id ? ' on' : '');
-    d.innerHTML = `<div class="row"><b>${c.market} · ${c.side} · ${c.path}</b><b class="${c.pct >= 0 ? 'pos' : 'neg'}">${pct(c.pct)}${c.open ? ' *' : ''}</b></div>
-      <div class="row muted"><span>${fmt(c.entry_t)} → ${c.exit_t ? fmt(c.exit_t).slice(0, 10) : '持仓中'}</span><span class="tag">${c.tag}</span></div>`;
-    d.onclick = () => { cur = c.id; tab = 'entry'; render(); };
+    d.innerHTML = `<span class="row"><b>#${c.id} · <span class="${c.side === '多' ? 'pos' : 'neg'}">${c.side}</span></b><span>${c.open ? '浮动 ' : ''}${gain(c.pct)}</span></span>
+      <span class="row">${c.path}<span class="tag">${c.exit_kind === 'pending' ? '待平' : c.open ? '持仓中' : c.reverse_id ? '已反手' : '已平'}</span></span>
+      <span class="muted">${c.form}</span><span class="row muted figures">${fmt(c.entry_t)}</span>`;
+    d.onclick = () => { cur = c.id; tab = 'entry'; render(); document.getElementById('detail').scrollTop = 0; };
     el.appendChild(d);
   }
-  if (cur === null || !list.some(c => c.id === cur)) cur = list.length ? list[0].id : null;
-  detail(D.cards.find(c => c.id === cur));
+  detail(byId.get(cur));
 }
 
 function chips(path) {
-  return path.split(' → ').map((p, i) => `<span class="chip" style="color:${COLORS[i === 0 ? 0 : i + 1]};border-color:${COLORS[i === 0 ? 0 : i + 1]}">${p}</span>`).join('<span class="arrow">→</span>');
+  const parts = path.split(' → ');
+  const colors = parts.length === 4 ? COLORS : [COLORS[0], COLORS[2], COLORS[3]];
+  return parts.map((p, i) => `<span class="chip" style="color:${colors[i]};border-color:${colors[i]}">${p}</span>`).join('<span class="arrow">→</span>');
 }
 
 function detail(c) {
   const el = document.getElementById('detail');
-  if (!c) { el.innerHTML = '<p class="muted">没有符合条件的单子。</p>'; return; }
-  const ex = c.exit_stack;
+  if (!c) {
+    if (location.protocol !== 'file:') history.replaceState(null, '', `?book=${kind}`);
+    el.innerHTML = kind === 3 ? `<h1>形态三 · 反抽或反弹终结</h1><p>${shortRule}</p>
+      <p>当前没有符合条件的短线成交。观察不计收益，滚仓显示「—」。</p>
+      <p class="muted">慢线先离轴再归带，快线回轴再起。只有双线同侧或快线再起，不算第一层。单间快线回轴、任一层背离失效或小时收盘越过结构极值就平仓。</p>`
+      : `<p class="muted">没有符合条件的单子。</p>${blockedHtml()}`;
+    return;
+  }
+  const views = stages(c);
+  const focus = views.find(v => v.id === tab);
+  if (!focus) return unavailable();
+  const next = byId.get(c.reverse_id);
+  const related = c.parent_id ? [byId.get(c.parent_id)] : D.cards.filter(x => x.parent_id === c.id);
+  if (location.protocol !== 'file:') history.replaceState(null, '', href(c, tab));
   el.innerHTML = `
-    <div class="row"><h1>${c.market} · ${c.side} · ${c.form}</h1><h1 class="${c.pct >= 0 ? 'pos' : 'neg'}">${pct(c.pct)}${c.open ? '（浮动）' : ''}</h1></div>
-    <div class="chips">${chips(c.path)}<span class="muted" style="margin-left:8px">${c.where}</span></div>
-    <ul class="lines">${c.lines.map(l => `<li>${l}</li>`).join('')}</ul>
-    <div class="tabs"><button data-t="entry" class="${tab === 'entry' ? 'on' : ''}">进场结构 · ${c.path}</button>${ex ? `<button data-t="exit" class="${tab === 'exit' ? 'on' : ''}">离场结构 · ${c.exit_path}</button>` : ''}</div>
-    ${tab === 'exit' && ex ? `<ul class="lines">${c.exit_lines.map(l => `<li>${l}</li>`).join('')}</ul>` : ''}
+    <div class="row"><h1>#${c.id} · 做${c.side}　${c.form}</h1>${next ? `<a href="${href(next, 'entry')}">反手单 #${next.id} →</a>` : ''}</div>
+    <dl class="rules">
+      <dt>入场</dt><dd>${c.entry_rule}</dd>
+      <dt>慢线</dt><dd>${focus.slow ? `${focus.lv} ${focus.slow} · ${focus.n === 1 ? '首次' : '再次'}归轴接管`
+        : `${c.main} ${c.slow} · ${c.return_t ? '本轮已归轴' : '不以归轴入场'}`}</dd>
+      <dt>离场</dt><dd>${c.exit_rule}</dd>
+      <dt>失效</dt><dd>${c.invalid_rule}</dd>
+      <dt>${c.open ? '状态' : '结果'}</dt><dd><b>${c.reason}</b> · ${c.open ? '浮动 ' : ''}${gain(c.pct)}</dd>
+      ${related.length ? `<dt>${c.parent_id ? '同期主账' : '独立短线'}</dt><dd>${related.map(x => `<a href="${href(x,'entry')}">#${x.id}</a>`).join('　')}</dd>` : ''}
+    </dl>
+    <div class="figures muted">入场 ${fmt(c.entry_t)} · ${c.entry}　失效 ${c.stop}　${c.exit_t ? `离场 ${fmt(c.exit_t)} · ${c.exit}` : `最新收盘 ${c.mark}`}</div>
+    <div class="tabs">${views.map(v => `<button data-t="${v.id}" class="${v === focus ? 'on' : ''}" style="--accent:${v.color}">${v.label}</button>`).join('')}
+      <a class="jump" target="_blank" rel="noopener" href="${href(c, focus.id, true)}">四图定位 ↗</a>
+    </div>
+    <div class="chips">${focus.path ? chips(focus.path) : `<b>${focus.stack[0].lv} ${focus.stack[0].role}</b>`}
+      <span class="muted">${focus.path?.split(' → ').length === 4 ? focus.stack[0].role : `${focus.stack[1].role} ${focus.stack[1].lv}`}</span>
+      <span style="color:${focus.color};margin-left:auto">┊ ${focus.label}</span>
+    </div>
     <div id="chart"></div>
+    ${heldHtml(c.inside.filter(x => !x.turn), '嵌套顶底')}
+    ${heldHtml(c.inside.filter(x => x.turn), '阶段三信号')}
     ${blockedHtml()}
-    <p class="note">规则：每笔进出场都是至少两层的结构——主级别（12h 及以上）的次1–次3 级别出现单间背离，单间级别自己的次级在其 U2 里再出现一次背离；内层两圈都要落在单间的 U2 之内，第一圈晚于单间前一圈回轴，内层 U2 极值就是单间 U2 极值（允许 0.3% 内的双顶 / 双底，此时 DIF 至少降三成）。形态一：主级别第一次归零轴，水下做反抽空、水上做反弹多。离场：反向两层结构（单间级别不小于进场单间的一半，且属于主级别第一代级别），离场点同时是反手单（形态二）的进场点；形态二在主级别顺向穿零轴时视为目标达成。失效：1 小时收盘越过进场结构的 U2 极值，或单间 U2 的 DIF 反超 U1，此后空仓，等下一次形态一，或主级别第一次归零后的内部背离。四个面板自上而下为主级别、次级、单间级别、嵌套级别：主级别与次级画 DEA，单间与嵌套画 DIF。白色竖虚线为进场，曲线在进场后转为虚线，粉色竖线为离场。信号用已收盘 K 线确认，下一根 1 小时开盘成交，未扣费用。BTC 为 Binance BTCUSDT，多日 K 线按 UTC 纪元分桶；NQ 为连续合约，只有 1 小时及以上数据，小级别嵌套无法验证，小时级按美东 18:00 交易日分桶，多日级别用日线合成。分桶与 TradingView 可能不同，仅作复盘。</p>`;
+    <details><summary>判定规则与图例</summary>
+      <p>形态一：主级别 DEA 首次回带，水上做反弹多，水下做反抽空。上级反向单间否决。形态二：内部背离、终结与反手。纯两层时，主级别是被终结的级别，不是第三个背离，也不要求叠加归轴。</p>
+      <p>主归轴最低 12h，内层最低 15m。形态三：${shortRule} 三圈只比较相邻的后两圈。单间快线回轴就平，短线单独模拟，不与主账共用本金或合并滚仓。</p>
+      <p>慢线须先充分离轴再向轴收回带内。贴轴不重复数，带宽扩大不算回归。带内轻穿只观察，不能凭原侧开仓或接管，也不是持仓的有效穿轴离场。普通反手还须确认原仓运行后才形成两圈，且对应持仓走势的顶或底。</p>
+      <p>单间比较同段相邻两圈的 DIF。内层两圈都要在外层 U2 内，并指向同一极值。近双顶或近双底只允许一层。通常反手的单间不能小于进场单间的一半，阶段三可由任一有效第一代终结。</p>
+      <p>若经第一代传递，第一代的两圈须在管理级别本轮再离轴后，单间两圈也须在第一代第二圈内，并核对相同拐点。紫线标第一代再离轴，它不是第三层背离。</p>
+      <p>先确认行情的阶段三，再判断是否开仓或反手，不要求之前有一笔特定成交。原级别回抽、第一代轻穿、内部同圈分立衰减可提示启动。终结须在原级别再离轴或同一第一代隐形再抽后，内部再度衰减且有上级归轴。未回轴的两个柱堆不算两圈。失效或顺向有效穿轴只平仓。</p>
+      <p>靠近零轴只作观察，确认后才接管，保留原失效条件。周线按自然周。青线为极值所在 K 线，不是成交；黄线为外层 U2 起点或初测。白线为入场，粉线为离场，金线为接管，蓝线表示持仓跟踪。选中竖线之后为事后走势。</p>
+      <p>收盘确认，下一可用小时开盘成交。同品种不叠仓。简单收益率累加已平单收益；滚仓收益率逐单全额再投入，连乘各单的（1 + 收益率）再减 1。按当前筛选分别计算，不混算品种，不含浮动、费用或滑点。</p>
+      <p>BTC 来自 Binance。NQ 用 Yahoo 连续合约成交；BARS 历史分钟和 Yahoo 近期分钟分开计算，极值与小时线核对，不跨来源配圈。盘中按美东交易时段分桶。四图使用同一批历史 K 线，需启动本地 Fake TV。</p>
+    </details>`;
   el.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; detail(c); });
-  const st = tab === 'exit' && ex ? ex : c.stack;
-  const vline = tab === 'exit' && ex ? c.exit_t : c.entry_t;
-  draw(document.getElementById('chart'), c, st, vline);
+  draw(document.getElementById('chart'), c, focus, markers(views, focus));
+}
+
+function heldHtml(rows, label) {
+  if (!rows.length) return '';
+  return `<details><summary>持仓内未另开仓的${label}</summary><ul class="lines">${rows.map(x =>
+    `<li><span class="figures">${fmt(x.t)} · </span>${x.side} · ${x.turn ? (x.turn === 'start' ? '启动' : '终结') + ' · ' : ''}${x.path} — ${x.why}</li>`).join('')}</ul></details>`;
 }
 
 function blockedHtml() {
+  if (kind === 2 || kind === 3) return '';
   const b = D.blocked.filter(x => market === '全部' || x.market === market);
   if (!b.length) return '';
-  return `<div class="blocked"><b>未进场的第一次归零轴（无两层结构 / 长级别否决）</b><ul class="lines">${b.map(x => `<li>${x.market} · ${x.side} · ${x.path} · ${x.signal} — ${x.why}</li>`).join('')}</ul></div>`;
+  return `<details><summary>形态一未通过的首次归轴</summary><ul class="lines">${b.map(x => `<li>${x.market} · ${x.side} · ${x.path} <span class="figures">${x.signal}</span> — ${x.why}</li>`).join('')}</ul></details>`;
 }
 
 function smooth(pts) {
@@ -142,13 +274,14 @@ function smooth(pts) {
   return d;
 }
 
-function draw(host, c, st, vline) {
-  const W = 960, left = 92, right = 20, priceH = 120, rowH = 150, gap = 14;
-  const all = st.flatMap(s => s.pts.map(p => p[0])).concat(c.price.map(p => p[0]));
+function draw(host, c, focus, events) {
+  const { stack:st, price, t:vline } = focus;
+  const W = 960, left = 104, right = 20, priceH = 120, rowH = 150, gap = 14;
+  const all = st.flatMap(s => s.pts.map(p => p[0])).concat(price.map(p => p[0]), vline);
   const t0 = Math.min(...all), t1 = Math.max(...all);
   const x = t => left + (t - t0) / (t1 - t0 || 1) * (W - left - right);
   const H = priceH + gap + st.length * (rowH + gap);
-  let s = `<svg viewBox="0 0 ${W} ${H}"><defs>`;
+  let s = `<svg aria-label="四级别同步校准 · ${focus.label}" viewBox="0 0 ${W} ${H}"><defs>`;
   st.forEach((p, i) => {
     const col = COLORS[i];
     s += `<linearGradient id="g${i}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".45"/><stop offset="1" stop-color="${col}" stop-opacity=".04"/></linearGradient>`;
@@ -156,28 +289,40 @@ function draw(host, c, st, vline) {
   s += `<clipPath id="pre"><rect x="0" y="0" width="${x(vline)}" height="${H}"/></clipPath><clipPath id="post"><rect x="${x(vline)}" y="0" width="${W}" height="${H}"/></clipPath></defs>`;
 
   // price strip
-  const pv = c.price.map(p => p[1]).concat([c.entry, c.stop].filter(v => v));
+  const pv = price.map(p => p[1]).concat(c.stop);
+  if (c.entry_t >= t0 && c.entry_t <= t1) pv.push(c.entry);
+  if (c.exit_t && c.exit_t >= t0 && c.exit_t <= t1) pv.push(c.exit);
   const pmin = Math.min(...pv), pmax = Math.max(...pv);
   const py = v => 8 + (1 - (v - pmin) / (pmax - pmin || 1)) * (priceH - 16);
-  s += `<text x="10" y="20" fill="#7c8296" font-size="12">价格</text>`;
-  s += `<path d="${c.price.map((p, i) => (i ? 'L' : 'M') + x(p[0]) + ',' + py(p[1])).join('')}" fill="none" stroke="#9aa3b8" stroke-width="1.2"/>`;
-  if (c.stop) s += `<line x1="${left}" x2="${W - right}" y1="${py(c.stop)}" y2="${py(c.stop)}" stroke="#f2545b" stroke-dasharray="3 4" opacity=".6"/><text x="${W - right}" y="${py(c.stop) - 4}" fill="#f2545b" font-size="11" text-anchor="end">失效 ${c.stop}</text>`;
-  s += `<circle cx="${x(c.entry_t)}" cy="${py(c.entry)}" r="4" fill="#fff"/><text x="${x(c.entry_t) + 6}" y="${py(c.entry) - 6}" fill="#fff" font-size="11">${c.side === '多' ? '买' : '卖'} ${c.entry}</text>`;
-  if (c.exit_t) s += `<circle cx="${x(c.exit_t)}" cy="${py(c.exit)}" r="4" fill="#f07ab5"/><text x="${x(c.exit_t) + 6}" y="${py(c.exit) - 6}" fill="#f07ab5" font-size="11">平 ${c.exit}</text>`;
+  s += `<text x="14" y="55" fill="#a4acc4" font-size="14">价格</text>`;
+  s += `<path d="${price.map((p, i) => (i ? 'L' : 'M') + x(p[0]) + ',' + py(p[1])).join('')}" fill="none" stroke="#9aa3b8" stroke-width="1.4"/>`;
+  s += `<line x1="${left}" x2="${W - right}" y1="${py(c.stop)}" y2="${py(c.stop)}" stroke="#f2545b" stroke-dasharray="3 4" opacity=".6"/><text x="72" y="${py(c.stop) + 4}" fill="#f2545b" font-size="12" text-anchor="middle">失效</text>`;
+  if (c.entry_t >= t0 && c.entry_t <= t1) s += `<circle cx="${x(c.entry_t)}" cy="${py(c.entry)}" r="4" fill="#fff"/>`;
+  if (c.exit_t && c.exit_t >= t0 && c.exit_t <= t1) s += `<circle cx="${x(c.exit_t)}" cy="${py(c.exit)}" r="4" fill="#f07ab5"/>`;
 
   st.forEach((p, i) => {
     const top = priceH + gap + i * (rowH + gap), col = COLORS[i];
-    const vals = p.pts.map(q => q[1]).concat(p.marks.map(m => m.v), [0, p.band, -p.band]);
+    const bands = p.kind === 'DEA' ? p.pts.map(q => [x(q[0]), q[2]]) : [];
+    const band = Math.max(0, ...bands.map(q => q[1]));
+    const vals = p.pts.map(q => q[1]).concat(p.marks.map(m => m.v), [0, band, -band]);
     let lo = Math.min(...vals), hi = Math.max(...vals);
     const pad = (hi - lo) * 0.12 || 1; lo -= pad; hi += pad;
     const y = v => top + (1 - (v - lo) / (hi - lo)) * rowH;
     const zero = y(0);
     s += `<line x1="${left}" x2="${W - right}" y1="${top + rowH + gap / 2}" y2="${top + rowH + gap / 2}" stroke="#1b2030"/>`;
-    if (p.band) s += `<rect x="${left}" y="${y(p.band)}" width="${W - left - right}" height="${y(-p.band) - y(p.band)}" fill="#ffffff" opacity=".05"/>`;
+    if (band) {
+      const edge = bands.map(([px,b]) => `${px},${y(b)}`).concat(bands.reverse().map(([px,b]) => `${px},${y(-b)}`));
+      s += `<polygon points="${edge.join(' ')}" fill="#fff" opacity=".06"/>`;
+    }
     s += `<line x1="${left}" x2="${W - right}" y1="${zero}" y2="${zero}" stroke="#e8eaf2" stroke-width="1.2"/>`;
     const pts = p.pts.map(q => [x(q[0]), y(q[1])]);
-    const path = smooth(pts);
-    if (pts.length > 1) {
+    if (p.kind === '柱' && pts.length > 1) {
+      const width = Math.max(.7, (pts.at(-1)[0] - pts[0][0]) / (pts.length - 1) * .8);
+      for (const [px, py] of pts) {
+        s += `<rect x="${px - width / 2}" y="${Math.min(py, zero)}" width="${width}" height="${Math.abs(py - zero)}" fill="${py < zero ? 'var(--bull)' : 'var(--bear)'}" opacity="${px > x(vline) ? .35 : .9}"/>`;
+      }
+    } else if (pts.length > 1) {
+      const path = smooth(pts);
       const area = `${path} L${pts[pts.length - 1][0]},${zero} L${pts[0][0]},${zero} Z`;
       s += `<path d="${area}" fill="url(#g${i})" clip-path="url(#pre)"/><path d="${area}" fill="url(#g${i})" opacity=".35" clip-path="url(#post)"/>`;
       s += `<path d="${path}" fill="none" stroke="${col}" stroke-width="2.4" clip-path="url(#pre)"/>`;
@@ -189,15 +334,82 @@ function draw(host, c, st, vline) {
     }
     s += `<rect x="14" y="${top + rowH / 2 - 16}" width="62" height="30" rx="8" fill="${col}" fill-opacity=".1" stroke="${col}" stroke-width="1.5"/>`;
     s += `<text x="45" y="${top + rowH / 2 + 5}" fill="${col}" font-size="15" font-weight="600" text-anchor="middle">${p.lv}</text>`;
-    s += `<text x="45" y="${top + rowH / 2 + 30}" fill="#7c8296" font-size="11" text-anchor="middle">${p.role} · ${p.kind}</text>`;
+    s += `<text x="50" y="${top + rowH / 2 + 30}" fill="#a4acc4" font-size="12" text-anchor="middle">${p.role} · ${p.kind}</text>`;
   });
-  s += `<line x1="${x(vline)}" x2="${x(vline)}" y1="0" y2="${H}" stroke="#fff" stroke-width="1.6" stroke-dasharray="8 7"/>`;
-  if (tab === 'entry' && c.exit_t) s += `<line x1="${x(c.exit_t)}" x2="${x(c.exit_t)}" y1="0" y2="${H}" stroke="#f07ab5" stroke-width="1.2" stroke-dasharray="2 5"/>`;
-  s += '</svg>';
+  for (const event of events) {
+    if (event.t < t0 || event.t > t1) continue;
+    const active = event.t === vline;
+    s += `<line data-event="${event.t}" x1="${x(event.t)}" x2="${x(event.t)}" y1="0" y2="${H}" stroke="${event.color}" stroke-width="${active ? 2 : 1.4}" stroke-dasharray="${active ? '8 5' : '3 4'}"><title>${event.label}</title></line>`;
+  }
+  s += `<line id="guide" y1="0" y2="${H}" stroke="#c7d8ff" opacity=".7" visibility="hidden"/></svg>`;
   host.innerHTML = s;
+  const svg = host.querySelector('svg'), guide = host.querySelector('#guide');
+  svg.onpointermove = e => {
+    const px = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()).x;
+    guide.setAttribute('transform', `translate(${px} 0)`);
+    guide.setAttribute('visibility', px >= left && px <= W - right ? 'visible' : 'hidden');
+  };
+  svg.onpointerleave = () => guide.setAttribute('visibility', 'hidden');
 }
 
-render();
+function unavailable() {
+  document.getElementById('detail').innerHTML = '<p role="alert">当前报告中找不到这笔交易或阶段。<a href="?">返回交割单</a></p>';
+}
+
+async function split(c) {
+  document.body.classList.add('split');
+  const views = stages(c), focus = views.find(v => v.id === tab);
+  if (!focus) return unavailable();
+  const next = byId.get(c.reverse_id);
+  document.title = `#${c.id} · ${c.form} · ${focus.label} · 四图复盘`;
+  document.getElementById('detail').innerHTML = `
+    <nav class="tabs"><a href="${href(c, tab)}">← 交割单</a><b>#${c.id} · 做${c.side}　${c.form}</b>
+      ${views.map(v => `<a href="${href(c, v.id, true)}" class="${v === focus ? 'on' : ''}" style="--accent:${v.color}">${v.label}</a>`).join('')}
+      ${next ? `<a href="${href(next, 'entry', true)}">反手单 #${next.id} →</a>` : ''}
+      <button class="jump" id="align" disabled>重新校准</button>
+    </nav>
+    <div id="quad"></div>`;
+  await quad(c.market, focus, markers(views, focus));
+}
+
+function showProbe(key) {
+  const p = D.meta.probes[key];
+  if (!p) return unavailable();
+  document.body.classList.add('split');
+  const name = p.why ? `#${key}` : p.market;
+  document.title = `${name} · ${p.path} · 观察`;
+  document.getElementById('detail').innerHTML = `<nav class="tabs"><a href="?book=${p.kind}">← ${p.kind === 3 ? '短线' : '形态二'}</a>
+    <b>${name} · ${p.path} · 观察，不计收益</b>${p.why ? `<span class="muted">${p.why}</span>` : ''}
+    <button class="jump" id="align" disabled>重新校准</button></nav><div id="quad"></div>`;
+  return quad(p.market, p, [
+    ...(p.return_t ? [{ t:p.return_t, label:'慢线归带', color:'#ff9800' }] : []),
+    ...(p.phase_t ? [{ t:p.phase_t, label:'快线再起', color:'#a66bff' }] : []),
+    { t:p.start, label:'外层末次起点', color:'#ffcf66' },
+    { t:p.t, label:p.why ? '结构确认' : '拐点确认', color:'#51d6c3' },
+  ]);
+}
+
+async function quad(market, focus, lines) {
+  const align = document.getElementById('align');
+  const host = document.getElementById('quad');
+  try {
+    const { mountMomentumReview } = await import('/src/ui/momentumReview.ts');
+    align.onclick = await mountMomentumReview(host, market, focus.stack, focus.t, lines);
+    align.disabled = false;
+  } catch (error) {
+    host.setAttribute('role', 'alert');
+    host.textContent = `四图加载失败，请检查本地 Fake TV 服务：${error.message}`;
+    console.error(error);
+  }
+}
+
+if (params.has('probe')) showProbe(params.get('probe'));
+else if (params.has('trade') && !linked) showProbe(params.get('trade'));
+else if (params.has('split') && linked) split(linked);
+else {
+  render();
+  if (linked) document.querySelector('.item.on')?.scrollIntoView({block:'nearest'});
+}
 </script>
 </body>
 </html>

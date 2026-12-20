@@ -13,15 +13,19 @@ Data provenance:
     - 2017-08-17 .. present:    Binance BTCUSDT spot 4h / 1h OHLCV
   NQ=F (CME E-mini Nasdaq-100 Futures, delayed free feed):
     - 2000-09-18 .. present:    Yahoo Finance NQ=F 1d OHLCV
-    - Last ~720 days:           Yahoo Finance NQ=F 1h OHLCV
+    - Last ~730 days:           Yahoo Finance NQ=F 1h OHLCV
+    - Rolling intraday windows:  Yahoo Finance NQ=F 1m, 2m, 5m and 15m OHLCV
 """
 
 from __future__ import annotations
 
+import argparse
+import csv
 import datetime as dt
 import gzip
 import json
 import math
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -34,6 +38,20 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 BTC_DIR = DATA_DIR / "btc"
 NQ_DIR = DATA_DIR / "nq"
+LOCAL_NQ_DIR = ROOT / "web" / "nq-local"
+MANIFEST = DATA_DIR / "manifest.json"
+
+# Chart resolution, Yahoo interval, lookback days, filename.
+NQ_ARCHIVES = (
+    ("1D", "1d", None, "NQ_1D.json"),
+    ("60", "1h", 730, "NQ_1H.json.gz"),
+    ("15", "15m", 60, "NQ_15m.json.gz"),
+    ("5", "5m", 60, "NQ_5m.json.gz"),
+    ("2", "2m", 60, "NQ_2m.json.gz"),
+    ("1", "1m", 30, "NQ_1m.json.gz"),
+)
+# Early-close hourly sessions can start on the half hour.
+NQ_ALIGNMENT = {"1m": 60, "2m": 120, "5m": 300, "15m": 900, "1h": 1800}
 
 BINANCE_BASE = "https://data-api.binance.vision/api/v3/klines"
 BLOCKCHAIN_URL = "https://api.blockchain.info/charts/market-price?timespan=all&format=json&sampled=false"
@@ -56,7 +74,7 @@ def http_get_json(url: str, retries: int = 4, timeout: int = 25) -> Any:
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             last_err = exc
             time.sleep(0.8 * (attempt + 1))
     raise RuntimeError(f"Failed GET {url}: {last_err}")
@@ -169,8 +187,11 @@ def fetch_yahoo_ohlcv(symbol: str, interval: str, period1: int, period2: int) ->
     payload = http_get_json(url)
     result = payload.get("chart", {}).get("result")
     if not result:
-        return []
+        raise RuntimeError(f"Yahoo {symbol} {interval} returned no result: {payload.get('chart', {}).get('error')}")
     r0 = result[0]
+    meta = r0.get("meta", {})
+    if symbol == "NQ=F" and (meta.get("symbol") != symbol or meta.get("dataGranularity") != interval):
+        raise ValueError(f"Expected Yahoo {symbol} {interval}, got {meta.get('symbol')} {meta.get('dataGranularity')}")
     timestamps = r0.get("timestamp") or []
     quote = (r0.get("indicators", {}).get("quote") or [{}])[0]
     opens = quote.get("open") or []
@@ -181,6 +202,11 @@ def fetch_yahoo_ohlcv(symbol: str, interval: str, period1: int, period2: int) ->
 
     bars: list[list[float]] = []
     for i, ts in enumerate(timestamps):
+        # Yahoo also appends a latest-price snapshot, even on some historical pages.
+        if not period1 <= ts < period2:
+            continue
+        if symbol == "NQ=F" and interval in NQ_ALIGNMENT and ts % NQ_ALIGNMENT[interval]:
+            continue
         o = opens[i] if i < len(opens) else None
         h = highs[i] if i < len(highs) else None
         l = lows[i] if i < len(lows) else None
@@ -207,20 +233,128 @@ def deduplicate_sort(bars: list[list[float]]) -> list[list[float]]:
     return [by_time[k] for k in sorted(by_time.keys())]
 
 
+def write_archive_bytes(path: Path, data: bytes) -> int:
+    if path.is_file() and path.read_bytes() == data:
+        return len(data)
+    # The chart can be reading an archive during a refresh. Never truncate the served file.
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    pending = Path(temp.name)
+    try:
+        with temp:
+            temp.write(data)
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+    return len(data)
+
+
 def write_dataset(path: Path, bars: list[list[float]], gzipped: bool) -> int:
     raw = json.dumps(bars, separators=(",", ":")).encode("utf-8")
-    if gzipped:
-        with gzip.open(path, "wb", compresslevel=9) as fh:
-            fh.write(raw)
-    else:
-        path.write_bytes(raw)
-    return path.stat().st_size
+    return write_archive_bytes(path, gzip.compress(raw, compresslevel=9, mtime=0) if gzipped else raw)
+
+
+def fetch_nq_series(interval: str, days: int | None, now_sec: int, since: int | None = None) -> list[list[float]]:
+    earliest = 946684800 if days is None else now_sec - days * 86400 + 120
+    cursor = earliest if days is None else (earliest // 3600 + 1) * 3600
+    if since is not None:
+        cursor = max(cursor, since)
+    rows: list[list[float]] = []
+    while cursor < now_sec:
+        end = min(cursor + 7 * 86400 - 60, now_sec) if interval == "1m" else now_sec
+        # Yahoo can zero the first volume of a page. Request a leading observation where possible.
+        start = max(earliest, cursor - NQ_ALIGNMENT.get(interval, 0))
+        page = fetch_yahoo_ohlcv("NQ=F", interval, start, end)
+        rows.extend(row for row in page if row[0] >= cursor * 1000)
+        cursor = end
+    if not rows:
+        raise RuntimeError(f"No NQ=F {interval} candles returned; not replacing the archive")
+    return rows
+
+
+def read_nq_seconds(path: Path) -> list[list[float]]:
+    bars: list[list[float]] = []
+    now_ms = int(time.time() * 1000)
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        columns = ("time_ms", "open", "high", "low", "close", "volume")
+        if not set(columns).issubset(reader.fieldnames or []):
+            raise ValueError(f"Expected NQ 1s CSV columns: {','.join(columns)}")
+        for row in reader:
+            try:
+                ts = int(row["time_ms"])
+                o, h, l, c, v = (float(row[key]) for key in columns[1:])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid NQ 1s CSV fields at line {reader.line_num}") from exc
+            if (not 946684800000 <= ts <= now_ms or ts % 1000 or (bars and ts <= bars[-1][0])
+                    or not all(math.isfinite(x) for x in (o, h, l, c, v))
+                    or not 0 < l <= min(o, c) <= max(o, c) <= h or v < 0):
+                raise ValueError(f"Invalid or out-of-order NQ 1s bar at line {reader.line_num}")
+            bars.append([ts, o, h, l, c, v])
+    if not bars:
+        raise ValueError("NQ 1s CSV contains no candles")
+    return bars
+
+
+def write_archive(path: Path, bars: list[list[float]]) -> dict[str, Any]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    compressed = path.suffix == ".gz"
+    return {
+        "file": f"{path.parent.name}/{path.name}",
+        "gzip": compressed,
+        "bars": len(bars),
+        "startUtc": iso_utc(int(bars[0][0])),
+        "endUtc": iso_utc(int(bars[-1][0])),
+        "bytes": write_dataset(path, bars, gzipped=compressed),
+    }
+
+
+def update_nq(manifest: dict[str, Any], now_sec: int) -> None:
+    datasets: dict[str, tuple[Path, list[list[float]]]] = {}
+    for tf, interval, days, filename in NQ_ARCHIVES:
+        print(f"Fetching NQ=F {interval}...", flush=True)
+        fresh = fetch_nq_series(interval, days, now_sec)
+        path = NQ_DIR / filename
+        # Only this review cache is the same unadjusted Yahoo series, not BARS.
+        seed = ROOT / "output" / "momentum" / "data" / "NQ_dyn_15m.json.gz" if tf == "15" and not path.exists() else path
+        if days and seed.exists():
+            # Preserve real observations outside the rolling window, but not old off-grid quotes.
+            previous = json.loads(gzip.decompress(seed.read_bytes()))
+            aligned = [r for r in previous if r[0] % (NQ_ALIGNMENT[interval] * 1000) == 0]
+            if fresh[0][5] == 0:
+                fresh[0] = next((r for r in aligned if r[:5] == fresh[0][:5]), fresh[0])
+            fresh = deduplicate_sort(aligned + fresh)
+        datasets[tf] = (path, fresh)
+
+    frames = {}
+    for tf, (path, bars) in datasets.items():
+        frames[tf] = write_archive(path, bars)
+        print(f"  NQ {tf}: {len(bars):,} bars ({frames[tf]['startUtc']} .. {frames[tf]['endUtc']})")
+    manifest["nq"] = {
+        "symbol": "NQ1!",
+        "note": "CME E-mini Nasdaq-100 Futures. Yahoo Finance NQ=F delayed archives; optional 1s from local CSV. Not a live CME feed.",
+        "timeframes": frames,
+    }
+    manifest["updatedAt"] = iso_utc(int(time.time() * 1000))
+    write_archive_bytes(MANIFEST, (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Refresh the BTC / NQ chart archives.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--nq-only", action="store_true", help="Refresh only the Yahoo NQ archives.")
+    group.add_argument("--nq-1s-csv", type=Path, help="Import an authorized NQ 1s OHLCV CSV locally, without downloading.")
+    args = parser.parse_args()
+    if args.nq_1s_csv:
+        # Vite copies data/ into public builds. Keep licensed imports and their metadata separate.
+        frame = write_archive(LOCAL_NQ_DIR / "NQ_1s.json.gz", read_nq_seconds(args.nq_1s_csv))
+        write_archive_bytes(LOCAL_NQ_DIR / "metadata.json", (json.dumps(frame, indent=2) + "\n").encode("utf-8"))
+        print(f"Local NQ 1s: {frame['bars']:,} bars ({frame['startUtc']} .. {frame['endUtc']})")
+        return
+    if args.nq_only:
+        update_nq(json.loads(MANIFEST.read_text(encoding="utf-8")), int(time.time()))
+        return
+
     BTC_DIR.mkdir(parents=True, exist_ok=True)
-    NQ_DIR.mkdir(parents=True, exist_ok=True)
-    now_sec = int(time.time())
 
     print("1/5 Fetching BTC early daily timeline (2009 genesis / 2010-2014 Blockchain.com)...")
     btc_early_1d, early_meta = fetch_blockchain_early_daily(YAHOO_BTC_START_SEC)
@@ -242,16 +376,8 @@ def main() -> None:
     sz_btc_4h = write_dataset(BTC_DIR / "BTC_4H.json.gz", btc_bin_4h, gzipped=True)
     sz_btc_1h = write_dataset(BTC_DIR / "BTC_1H.json.gz", btc_bin_1h, gzipped=True)
 
-    print("4/5 Fetching NQ=F (CME E-mini Nasdaq-100 Futures) 1D (2000 .. present) & 1H (~2y)...")
-    nq_1d = fetch_yahoo_ohlcv("NQ=F", "1d", 946684800, now_sec)
-    nq_1h = fetch_yahoo_ohlcv("NQ=F", "1h", now_sec - 720 * 86400, now_sec)
-    sz_nq_1d = write_dataset(NQ_DIR / "NQ_1D.json", nq_1d, gzipped=False)
-    sz_nq_1h = write_dataset(NQ_DIR / "NQ_1H.json.gz", nq_1h, gzipped=True)
-    print(f"    -> NQ 1D: {len(nq_1d)} | NQ 1H: {len(nq_1h)}")
-
-    print("5/5 Writing data/manifest.json...")
+    print("4/5 Preparing the archive manifest...")
     manifest = {
-        "updatedAt": iso_utc(int(time.time() * 1000)),
         "format": "[time_ms, open, high, low, close, volume]",
         "btc": {
             "symbol": "BTCUSDT",
@@ -292,36 +418,17 @@ def main() -> None:
                 },
             },
         },
-        "nq": {
-            "symbol": "NQ1!",
-            "note": "CME E-mini Nasdaq-100 Futures via Yahoo Finance (NQ=F). Free delayed/EOD feed; CME real-time requires paid market-data license.",
-            "timeframes": {
-                "1D": {
-                    "file": "nq/NQ_1D.json",
-                    "gzip": False,
-                    "bars": len(nq_1d),
-                    "startUtc": iso_utc(int(nq_1d[0][0])) if nq_1d else "",
-                    "endUtc": iso_utc(int(nq_1d[-1][0])) if nq_1d else "",
-                    "bytes": sz_nq_1d,
-                },
-                "60": {
-                    "file": "nq/NQ_1H.json.gz",
-                    "gzip": True,
-                    "bars": len(nq_1h),
-                    "startUtc": iso_utc(int(nq_1h[0][0])) if nq_1h else "",
-                    "endUtc": iso_utc(int(nq_1h[-1][0])) if nq_1h else "",
-                    "bytes": sz_nq_1h,
-                },
-            },
-        },
     }
-    (DATA_DIR / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("5/5 Updating the NQ=F daily, hourly and minute archives...")
+    if MANIFEST.is_file():
+        previous = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        if "xau" in previous:
+            manifest["xau"] = previous["xau"]
+    update_nq(manifest, int(time.time()))
     print("Done! Summary:")
     print(f"  BTC 1D: {len(btc_full_1d):,} bars ({sz_btc_1d/1024:.1f} KB)")
     print(f"  BTC 4H: {len(btc_bin_4h):,} bars ({sz_btc_4h/1024:.1f} KB gz)")
     print(f"  BTC 1H: {len(btc_bin_1h):,} bars ({sz_btc_1h/1024:.1f} KB gz)")
-    print(f"  NQ  1D: {len(nq_1d):,} bars ({sz_nq_1d/1024:.1f} KB)")
-    print(f"  NQ  1H: {len(nq_1h):,} bars ({sz_nq_1h/1024:.1f} KB gz)")
 
 
 if __name__ == "__main__":

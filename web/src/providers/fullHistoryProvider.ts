@@ -1,5 +1,20 @@
-import { DataUnavailableError } from '@luxalgo/vela';
+import { DataUnavailableError, timeframeToMs } from '@luxalgo/vela';
 import type { BarRange, DataProvider, OHLCV, SymbolDescriptor, SymbolInfo } from '@luxalgo/vela';
+import { chartClock, DAY } from '../ui/chartClock.ts';
+
+interface Coverage {
+  bars: number;
+  startUtc: string;
+  endUtc: string;
+  updatedAt?: string;
+}
+
+interface ArchiveFrame extends Coverage {
+  file: string;
+  gzip: boolean;
+  bytes: number;
+  provenance?: Array<{ range: string; source: string }>;
+}
 
 export interface DatasetManifest {
   updatedAt: string;
@@ -8,33 +23,19 @@ export interface DatasetManifest {
     symbol: string;
     genesisUtc: string;
     preMarketZeroDays: number;
-    timeframes: Record<
-      string,
-      {
-        file: string;
-        gzip: boolean;
-        bars: number;
-        startUtc: string;
-        endUtc: string;
-        bytes: number;
-        provenance?: Array<{ range: string; source: string }>;
-      }
-    >;
+    timeframes: Record<string, ArchiveFrame>;
   };
   nq: {
     symbol: string;
     note: string;
-    timeframes: Record<
-      string,
-      {
-        file: string;
-        gzip: boolean;
-        bars: number;
-        startUtc: string;
-        endUtc: string;
-        bytes: number;
-      }
-    >;
+    timeframes: Record<string, ArchiveFrame>;
+  };
+  xau?: {
+    symbol: string;
+    note: string;
+    dailyFrom: string;
+    quote?: { bid: number; ask: number; time: string };
+    timeframes: { '5': Coverage & { parts: ArchiveFrame[] }; '60': ArchiveFrame; '1D': ArchiveFrame };
   };
 }
 
@@ -44,7 +45,20 @@ const BINANCE_WS_HOSTS = [
   'wss://stream.binance.com:9443/ws',
 ];
 
+export const TIMEFRAMES = [
+  '1S', '5S', '10S', '15S', '30S',
+  '1', '2', '3', '5', '8', '10', '15', '30', '45', '90',
+  '60', '120', '180', '240', '360', '480', '720', '960', '1080',
+  '1D', '2D', '3D', '4D', '5D', '6D', '7D', '8D', '10D', '15D', '30D', '60D',
+  '1W', '1M',
+];
+
+const BTC_ARCHIVE_TIMEFRAMES = TIMEFRAMES.filter((tf) => Number(tf) % 60 === 0 || /[DWM]$/.test(tf));
+const NQ_MINUTE_BASES = ['60', '15', '5', '2', '1'];
+const XAU_TIMEFRAMES = TIMEFRAMES.filter(tf => /[DWM]$/.test(tf) || Number(tf) % 5 === 0);
+
 const BINANCE_INTERVAL_MAP: Record<string, string> = {
+  '1S': '1s',
   '1': '1m',
   '3': '3m',
   '5': '5m',
@@ -54,62 +68,104 @@ const BINANCE_INTERVAL_MAP: Record<string, string> = {
   '120': '2h',
   '240': '4h',
   '360': '6h',
+  '480': '8h',
   '720': '12h',
   '1D': '1d',
-  '3D': '3d',
   '1W': '1w',
   '1M': '1M',
 };
 
+const BINANCE_MINUTES = Object.keys(BINANCE_INTERVAL_MAP)
+  .map(Number)
+  .filter(Number.isFinite)
+  .sort((a, b) => b - a);
+
 export function normalizeTimeframe(tf: string): string {
   const s = tf.trim();
-  if (/^\d+$/.test(s)) return s;
-  const lower = s.toLowerCase();
-  if (lower.endsWith('m') && s !== '1M' && s !== 'M') {
-    const n = Number.parseInt(lower, 10);
-    if (Number.isFinite(n)) return String(n);
-  }
-  if (lower.endsWith('h')) {
-    const n = Number.parseInt(lower, 10);
-    if (Number.isFinite(n)) return String(n * 60);
+  const intraday = /^(\d+)(m|h|H)?$/.exec(s);
+  if (intraday) {
+    const minutes = Number(intraday[1]) * (intraday[2]?.toLowerCase() === 'h' ? 60 : 1);
+    return minutes % 1440 === 0 ? `${minutes / 1440}D` : String(minutes);
   }
   const upper = s.toUpperCase();
-  if (upper === 'D' || upper === '1D') return '1D';
-  if (upper === 'W' || upper === '1W') return '1W';
-  if (upper === 'M' || upper === '1M') return '1M';
-  return upper;
+  return /^[SDWM]$/.test(upper) ? `1${upper}` : upper;
 }
 
-function tfToMs(tf: string): number {
+export function timeframeLabel(tf: string): string {
   const norm = normalizeTimeframe(tf);
-  if (/^\d+$/.test(norm)) return Number(norm) * 60_000;
-  if (norm.endsWith('D')) return Number(norm.slice(0, -1) || '1') * 86_400_000;
-  if (norm.endsWith('W')) return Number(norm.slice(0, -1) || '1') * 7 * 86_400_000;
-  if (norm.endsWith('M')) return Number(norm.slice(0, -1) || '1') * 30 * 86_400_000;
-  return 3_600_000;
+  if (/^\d+$/.test(norm)) {
+    const minutes = Number(norm);
+    return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+  }
+  return norm.endsWith('M') ? norm : norm.toLowerCase();
 }
 
-function bucketStartUtc(timeMs: number, tf: string): number {
-  const norm = normalizeTimeframe(tf);
-  if (norm === '1W') {
+export function bucketStartUtc(timeMs: number, tf: string, step: number): number {
+  if (tf === '1W') {
     const d = new Date(timeMs);
     const day = d.getUTCDay(); // 0=Sun, 1=Mon
     const diffToMon = (day + 6) % 7;
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - diffToMon);
   }
-  if (norm === '1M') {
+  if (tf === '1M') {
     const d = new Date(timeMs);
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
   }
-  const step = tfToMs(norm);
   return Math.floor(timeMs / step) * step;
+}
+
+const ny = chartClock('America/New_York');
+const HOUR = 3_600_000;
+
+function nqElapsed(local: number): number {
+  return (local + 6 * HOUR) % DAY;
+}
+
+export function nqSessionEnd(open: number): number {
+  return open + 23 * HOUR - nqElapsed(open + ny.offset(open));
+}
+
+// CME closes at 17:00 NY. A 90m session ends in a 30m slot, an 18h session in a 5h slot.
+function nqSessionBars(source: OHLCV[], tf: string, base: string): OHLCV[] {
+  const span = timeframeToMs(tf), step = timeframeToMs(base);
+  const out: OHLCV[] = [];
+  let day = -1, offset = 0, next = -1, end = -1;
+  let current: OHLCV | undefined;
+  for (const bar of source) {
+    const t = bar.time;
+    if (Math.floor(t / DAY) !== day) {
+      day = Math.floor(t / DAY);
+      // DST changes on Sunday, before the trading week starts.
+      offset = ny.offset(day * DAY + 12 * HOUR);
+    }
+    const local = t + offset;
+    const elapsed = nqElapsed(local);
+    const weekday = (Math.floor((local + 6 * HOUR) / DAY) + 4) % 7;
+    if (weekday === 0 || weekday === 6 || elapsed >= 23 * HOUR || t % step) continue;
+    const start = t - elapsed % span;
+    if (t === start) {
+      end = Math.min(start + span, t + 23 * HOUR - elapsed);
+      current = { ...bar };
+    } else if (current && current.time === start && t === next) {
+      current.high = Math.max(current.high, bar.high);
+      current.low = Math.min(current.low, bar.low);
+      current.close = bar.close;
+      current.volume = (current.volume ?? 0) + (bar.volume ?? 0);
+    } else {
+      current = undefined;
+    }
+    next = t + step;
+    if (current && (next === end || (bar === source.at(-1) && Date.now() < end))) out.push(current);
+  }
+  return out;
 }
 
 function resampleBars(source: OHLCV[], targetTf: string): OHLCV[] {
   const out: OHLCV[] = [];
+  const step = timeframeToMs(targetTf);
   let cur: OHLCV | null = null;
   for (const bar of source) {
-    const bTime = bucketStartUtc(bar.time, targetTf);
+    const bTime = bucketStartUtc(bar.time, targetTf, step);
     if (!cur || cur.time !== bTime) {
       if (cur) out.push(cur);
       cur = {
@@ -141,7 +197,7 @@ function mergeSortedBars(base: OHLCV[], extra: OHLCV[]): OHLCV[] {
 
 async function loadTupleDataset(relPath: string, gzip: boolean): Promise<OHLCV[]> {
   const url = `./${relPath.replace(/^\/+/, '')}`;
-  const res = await fetch(url);
+  const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error(`Failed loading ${url}: HTTP ${res.status}`);
 
   let text: string;
@@ -195,6 +251,39 @@ async function fetchBinanceRange(
   }));
 }
 
+async function fetchBinanceBars(symbol: string, tf: string, range: BarRange): Promise<OHLCV[]> {
+  const native = BINANCE_INTERVAL_MAP[tf];
+  if (native) {
+    return fetchBinanceRange(symbol, native, { startTime: range.from, endTime: range.to, limit: range.limit });
+  }
+
+  // Use the largest exact divisor. A 90m candle needs three 30m bars, not hourly bars.
+  const base = tf.endsWith('S') ? '1S' : tf.endsWith('D') ? '1D'
+    : String(BINANCE_MINUTES.find((minutes) => Number(tf) % minutes === 0));
+  const step = timeframeToMs(tf);
+  const ratio = step / timeframeToMs(base);
+  const pageSize = Math.floor(1000 / ratio);
+  if (!BINANCE_INTERVAL_MAP[base] || pageSize < 1 || !Number.isInteger(ratio)) {
+    throw new DataUnavailableError({ reason: 'timeframe', symbol, timeframe: tf, finest: '1S', default: '60' });
+  }
+
+  // Limit a switch to eight 1000-bar requests, each covering whole target candles.
+  const now = Date.now();
+  const last = bucketStartUtc(Math.min(range.to ?? now, now), tf, step);
+  const limit = Math.min(range.limit ?? 1000, pageSize * 8);
+  const first = Math.max(last - (limit - 1) * step, Math.ceil((range.from ?? 0) / step) * step);
+  const pages: Promise<OHLCV[]>[] = [];
+  for (let start = first; start <= last; start += pageSize * step) {
+    const end = Math.min(start + pageSize * step, last + step);
+    pages.push(fetchBinanceRange(symbol, BINANCE_INTERVAL_MAP[base], {
+      startTime: start,
+      endTime: Math.min(end - 1, now),
+      limit: (end - start) / step * ratio,
+    }));
+  }
+  return resampleBars((await Promise.all(pages)).flat(), tf);
+}
+
 async function fetchBinanceDeltaSince(symbol: string, binanceInterval: string, sinceMs: number): Promise<OHLCV[]> {
   const all: OHLCV[] = [];
   let cursor = sinceMs;
@@ -245,55 +334,193 @@ function sliceRange(bars: OHLCV[], range: BarRange): OHLCV[] {
 }
 
 const baseCache = new Map<string, Promise<OHLCV[]>>();
-let manifestPromise: Promise<DatasetManifest | null> | null = null;
+const goldParts = new Map<string, Promise<OHLCV[]>>();
+const archiveStarts = new Map<string, number>();
+let manifestPromise: Promise<DatasetManifest> | undefined;
 
-export function loadManifest(): Promise<DatasetManifest | null> {
+function cachedBars(cache: Map<string, Promise<OHLCV[]>>, key: string, load: () => Promise<OHLCV[]>) {
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const pending = load().catch(error => {
+    if (cache.get(key) === pending) cache.delete(key);
+    throw error;
+  });
+  cache.set(key, pending);
+  return pending;
+}
+
+async function readManifest(): Promise<DatasetManifest> {
+  const res = await fetch('./manifest.json', { cache: 'no-store' });
+  if (!res.ok) throw new Error(`无法读取行情清单：HTTP ${res.status}`);
+  return res.json();
+}
+
+export function loadManifest(): Promise<DatasetManifest> {
   if (!manifestPromise) {
-    manifestPromise = fetch('./manifest.json')
-      .then((r) => (r.ok ? (r.json() as Promise<DatasetManifest>) : null))
-      .catch(() => null);
+    manifestPromise = readManifest().catch(error => {
+      manifestPromise = undefined;
+      throw error;
+    });
   }
   return manifestPromise;
 }
 
+export async function reloadArchives() {
+  const previous = await manifestPromise;
+  const manifest = await readManifest();
+  const changed = new Set<string>();
+  for (const market of ['btc', 'nq', 'xau'] as const) {
+    const old: Record<string, Coverage> = previous?.[market]?.timeframes ?? {};
+    for (const [tf, frame] of Object.entries(manifest[market]?.timeframes ?? {})) {
+      if (JSON.stringify(frame) === JSON.stringify(old[tf])) continue;
+      const key = `${market.toUpperCase()}:${tf}`;
+      changed.add(key);
+      baseCache.delete(key);
+      if (key === 'XAU:5') goldParts.clear();
+      if (old[tf]?.startUtc !== frame.startUtc) {
+        for (const series of archiveStarts.keys()) {
+          const [ticker, period] = series.split(':');
+          if (archiveKey(ticker, period, manifest) === key) archiveStarts.delete(series);
+        }
+      }
+    }
+  }
+  manifestPromise = Promise.resolve(manifest);
+  return { manifest, changed };
+}
+
 export async function getFullBtcSeries(tf: '1D' | '240' | '60'): Promise<OHLCV[]> {
-  const key = `BTC:${tf}`;
-  if (!baseCache.has(key)) {
+  return cachedBars(baseCache, `BTC:${tf}`, async () => {
     const fileMap: Record<'1D' | '240' | '60', { file: string; gzip: boolean; binIv: string }> = {
       '1D': { file: 'btc/BTC_1D.json', gzip: false, binIv: '1d' },
       '240': { file: 'btc/BTC_4H.json.gz', gzip: true, binIv: '4h' },
       '60': { file: 'btc/BTC_1H.json.gz', gzip: true, binIv: '1h' },
     };
     const cfg = fileMap[tf];
-    baseCache.set(
-      key,
-      (async () => {
-        const stored = await loadTupleDataset(cfg.file, cfg.gzip);
-        if (stored.length === 0) return stored;
-        const lastMs = stored[stored.length - 1].time;
-        try {
-          const delta = await fetchBinanceDeltaSince('BTCUSDT', cfg.binIv, lastMs);
-          return mergeSortedBars(stored, delta);
-        } catch {
-          // Offline fallback: return full stored dataset cleanly
-          return stored;
-        }
-      })()
-    );
-  }
-  return baseCache.get(key)!;
+    const stored = await loadTupleDataset(cfg.file, cfg.gzip);
+    if (stored.length === 0) return stored;
+    const lastMs = stored[stored.length - 1].time;
+    try {
+      const delta = await fetchBinanceDeltaSince('BTCUSDT', cfg.binIv, lastMs);
+      return mergeSortedBars(stored, delta);
+    } catch (error) {
+      console.warn(`Binance ${cfg.binIv} 续接失败，使用本地历史`, error);
+      return stored;
+    }
+  });
 }
 
-export async function getFullNqSeries(tf: '1D' | '60'): Promise<OHLCV[]> {
-  const key = `NQ:${tf}`;
-  if (!baseCache.has(key)) {
-    const cfg =
-      tf === '1D'
-        ? { file: 'nq/NQ_1D.json', gzip: false }
-        : { file: 'nq/NQ_1H.json.gz', gzip: true };
-    baseCache.set(key, loadTupleDataset(cfg.file, cfg.gzip));
+export function isNq(ticker: string): boolean {
+  return ticker === 'NQ1!' || ticker === 'NQ=F';
+}
+
+function isGold(ticker: string): boolean {
+  return ticker === 'XAUUSD' || ticker === 'XAU' || ticker === 'XAU/USD';
+}
+
+function goldBase(tf: string): '1D' | '60' | '5' {
+  return /[DWM]$/.test(tf) ? '1D' : Number(tf) % 60 === 0 ? '60' : '5';
+}
+
+export function archiveKey(ticker: string, timeframe: string, manifest: DatasetManifest): string | null {
+  const tf = normalizeTimeframe(timeframe);
+  if (isGold(ticker)) return `XAU:${goldBase(tf)}`;
+  if (isNq(ticker)) {
+    const base = tf.endsWith('S') ? '1S' : /[DWM]$/.test(tf) ? '1D'
+      : NQ_MINUTE_BASES.find(m => manifest.nq.timeframes[m]?.bars && Number(tf) % Number(m) === 0);
+    return base && manifest.nq.timeframes[base]?.bars ? `NQ:${base}` : null;
   }
-  return baseCache.get(key)!;
+  if (ticker === 'BTCUSDT' && BTC_ARCHIVE_TIMEFRAMES.includes(tf)) {
+    return `BTC:${/[DWM]$/.test(tf) ? '1D' : tf === '240' ? '240' : '60'}`;
+  }
+  return null;
+}
+
+function nqFeedLabel(tf: string): string {
+  return `NQ1! ${timeframeLabel(tf)} · ${tf.endsWith('S') ? '本地秒线档案' : 'Yahoo 延迟档案'}`;
+}
+
+async function nqArchives() {
+  const manifest = await loadManifest();
+  const frames = manifest.nq?.timeframes;
+  if (!frames) throw new Error('无法读取 NQ 历史数据清单');
+  const sources = new Map<string, string>();
+  for (const tf of TIMEFRAMES) {
+    // Use the largest exact divisor: 8m needs 2m bars, and 90m cannot use 1h bars.
+    const key = archiveKey('NQ1!', tf, manifest);
+    if (key) sources.set(tf, key.slice(3));
+  }
+  if (!sources.size) throw new Error('NQ 历史数据清单没有可用的 K 线');
+  return { frames, sources, list: [...sources.keys()] };
+}
+
+export async function getFullNqSeries(timeframe: string): Promise<OHLCV[]> {
+  const tf = normalizeTimeframe(timeframe);
+  const { frames, sources, list } = await nqArchives();
+  const base = sources.get(tf);
+  if (!base) {
+    throw new DataUnavailableError({ reason: 'timeframe', symbol: 'NQ1!', timeframe, finest: list[0], default: '1D' });
+  }
+  const cfg = frames[base];
+  const bars = await cachedBars(baseCache, `NQ:${base}`, () => loadTupleDataset(cfg.file, cfg.gzip));
+  if (Number(tf) > 0) return nqSessionBars(bars, tf, base);
+  return tf === base ? bars : resampleBars(bars, tf);
+}
+
+async function getGoldBars(ticker: string, tf: string, range: BarRange): Promise<OHLCV[]> {
+  if (!XAU_TIMEFRAMES.includes(tf)) {
+    throw new DataUnavailableError({ reason: 'timeframe', symbol: ticker, timeframe: tf, finest: '5', default: '1D' });
+  }
+  const frames = (await loadManifest()).xau?.timeframes;
+  if (!frames) throw new Error('XAUUSD 未初始化，请运行 python scripts\\market_sync.py --seed-gold');
+  const base = goldBase(tf);
+  const first = Date.parse(frames[base].startUtc);
+  archiveStarts.set(`${ticker}:${tf}`, bucketStartUtc(first, tf, timeframeToMs(tf)));
+  if (base !== '5') {
+    const key = `XAU:${base}`;
+    const frame = frames[base];
+    const bars = await cachedBars(baseCache, key, () => loadTupleDataset(frame.file, frame.gzip));
+    return sliceRange(tf === base ? bars : resampleBars(bars, tf), range);
+  }
+  // Each intraday divisor tiles a UTC day. Year boundaries never split a target bar.
+  const parts = frames['5'].parts;
+  let bars: OHLCV[] = [];
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (Date.parse(part.startUtc) > (range.to ?? Infinity) + timeframeToMs(tf)) continue;
+    if (Date.parse(part.endUtc) < (range.from ?? 0)) break;
+    const rows = await cachedBars(goldParts, part.file, () => {
+      const oldest = goldParts.keys().next().value;
+      if (oldest && goldParts.size >= 2) goldParts.delete(oldest);
+      return loadTupleDataset(part.file, part.gzip);
+    });
+    bars = sliceRange(tf === base ? rows : resampleBars(rows, tf), range).concat(bars);
+    if (range.limit && bars.length >= range.limit) break;
+  }
+  return sliceRange(bars, range);
+}
+
+export function archiveStart(ticker: string, timeframe: string): number | undefined {
+  return archiveStarts.get(`${ticker}:${normalizeTimeframe(timeframe)}`);
+}
+
+// Calendar replay can look behind the loaded window without paging through a live-only feed.
+export function getArchiveBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> | null {
+  const tf = normalizeTimeframe(timeframe);
+  if (isGold(ticker)) return getGoldBars(ticker, tf, range);
+  let source: Promise<OHLCV[]>;
+  if (isNq(ticker)) {
+    source = getFullNqSeries(tf);
+  } else if (ticker === 'BTCUSDT' && BTC_ARCHIVE_TIMEFRAMES.includes(tf)) {
+    const base = /[DWM]$/.test(tf) ? '1D' : tf === '240' ? '240' : '60';
+    source = getFullBtcSeries(base).then((bars) => tf === base ? bars : resampleBars(bars, tf));
+  } else {
+    return null;
+  }
+  return source.then((bars) => {
+    if (bars.length) archiveStarts.set(`${ticker}:${tf}`, bars[0].time);
+    return sliceRange(bars, range);
+  });
 }
 
 export type LiveFeedStatus = 'ws' | 'rest' | 'delayed' | 'offline';
@@ -309,13 +536,25 @@ export class FullHistoryProvider implements DataProvider {
     return {
       name: 'archive',
       displayName: 'Full Timeline Archive + Binance Live',
-      supportedTimeframes: ['1', '5', '15', '30', '60', '120', '240', '360', '720', '960', '1D', '2D', '3D', '4D', '1W', '1M'],
+      supportedTimeframes: TIMEFRAMES,
       capabilities: {
         enumerate: true,
         stream: true,
         symbolInfo: true,
       },
     };
+  }
+
+  resolveSymbolIcon({ ticker }: SymbolDescriptor): string | undefined {
+    switch (ticker.toUpperCase()) {
+      case 'BTCUSDT':
+        return new URL('../assets/btc.svg', import.meta.url).href;
+      case 'NQ1!':
+      case 'NQ=F':
+        return new URL('../assets/nq.svg', import.meta.url).href;
+      case 'XAUUSD':
+        return new URL('../assets/xau.svg', import.meta.url).href;
+    }
   }
 
   async listSymbols(): Promise<SymbolDescriptor[]> {
@@ -329,8 +568,14 @@ export class FullHistoryProvider implements DataProvider {
       {
         ticker: 'NQ1!',
         prefix: 'CME',
-        description: 'E-mini Nasdaq-100 Futures (NQ=F · 2000–至今 · 免费延迟源)',
+        description: 'E-mini Nasdaq-100 Futures (NQ=F · 分钟 / 小时 / 日线 · 延迟档案)',
         type: 'futures',
+      },
+      {
+        ticker: 'XAUUSD',
+        prefix: 'SPOT',
+        description: '黄金现货 / 美元 · Gold Spot · 历史分时与日线',
+        type: 'forex',
       },
       {
         ticker: 'ETHUSDT',
@@ -355,7 +600,15 @@ export class FullHistoryProvider implements DataProvider {
 
   async getSymbolInfo(ticker: string): Promise<SymbolInfo> {
     const clean = ticker.toUpperCase();
-    if (clean === 'NQ1!' || clean === 'NQ=F') {
+    if (isGold(clean)) {
+      return {
+        ticker: 'XAUUSD', description: 'Gold Spot / USD', exchange: 'SPOT', type: 'forex',
+        timezone: 'Etc/UTC', currency: 'USD', volume: false, mintick: 0.001,
+        timeframes: { finest: '5', default: '1D', list: XAU_TIMEFRAMES },
+      };
+    }
+    if (isNq(clean)) {
+      const { list } = await nqArchives();
       return {
         ticker: 'NQ1!',
         description: 'CME E-mini Nasdaq-100 Futures (Delayed Free Archive)',
@@ -367,9 +620,9 @@ export class FullHistoryProvider implements DataProvider {
         pricescale: 100,
         minmov: 25,
         timeframes: {
-          finest: '60',
+          finest: list[0],
           default: '1D',
-          list: ['60', '120', '240', '1D', '1W', '1M'],
+          list,
         },
       } as SymbolInfo;
     }
@@ -386,8 +639,9 @@ export class FullHistoryProvider implements DataProvider {
         pricescale: 100,
         minmov: 1,
         timeframes: {
-          finest: '1',
+          finest: '1S',
           default: '60',
+          list: TIMEFRAMES,
         },
       } as SymbolInfo;
     }
@@ -403,8 +657,9 @@ export class FullHistoryProvider implements DataProvider {
       pricescale: 100,
       minmov: 1,
       timeframes: {
-        finest: '1',
+        finest: '1S',
         default: '60',
+        list: TIMEFRAMES,
       },
     } as SymbolInfo;
   }
@@ -412,83 +667,34 @@ export class FullHistoryProvider implements DataProvider {
   async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
     const clean = ticker.toUpperCase();
     const tf = normalizeTimeframe(timeframe);
-
-    if (clean === 'NQ1!' || clean === 'NQ=F') {
-      this.onStatus?.('delayed', 'NQ1! · 本地26年日线/2年1H (延迟源)');
-      if (/^\d+$/.test(tf) && Number(tf) < 60) {
-        throw new DataUnavailableError({
-          reason: 'timeframe',
-          symbol: 'NQ1!',
-          timeframe: tf,
-          finest: '60',
-          default: '1D',
-        });
-      }
-      let series: OHLCV[];
-      if (tf === '1D') {
-        series = await getFullNqSeries('1D');
-      } else if (tf === '1W' || tf === '1M' || tf.endsWith('D')) {
-        series = resampleBars(await getFullNqSeries('1D'), tf);
-      } else if (tf === '60') {
-        series = await getFullNqSeries('60');
-      } else {
-        series = resampleBars(await getFullNqSeries('60'), tf);
-      }
-      return sliceRange(series, range);
-    }
-
-    // Other Binance spot pairs (ETHUSDT, SOLUSDT, BNBUSDT, ...)
-    if (clean !== 'BTCUSDT') {
-      const binIv = BINANCE_INTERVAL_MAP[tf] ?? '1h';
-      const limit = Math.min(1000, range.limit ?? 1000);
-      return fetchBinanceRange(clean, binIv, {
-        startTime: range.from,
-        endTime: range.to,
-        limit,
+    if (!isNq(clean) && !isGold(clean) && !TIMEFRAMES.includes(tf)) {
+      throw new DataUnavailableError({
+        reason: 'timeframe',
+        symbol: clean,
+        timeframe,
+        finest: '1S',
+        default: '60',
       });
     }
 
-    // BTCUSDT full timeline + Binance live
-    if (tf === '1D') {
-      const series = await getFullBtcSeries('1D');
-      return sliceRange(series, range);
-    }
-    if (tf === '2D' || tf === '3D' || tf === '4D' || tf === '1W' || tf === '1M') {
-      const base = await getFullBtcSeries('1D');
-      return sliceRange(resampleBars(base, tf), range);
-    }
-    if (tf === '240') {
-      const series = await getFullBtcSeries('240');
-      return sliceRange(series, range);
-    }
-    if (tf === '60') {
-      const series = await getFullBtcSeries('60');
-      return sliceRange(series, range);
-    }
-    if (/^\d+$/.test(tf) && Number(tf) > 60) {
-      const base = await getFullBtcSeries('60');
-      return sliceRange(resampleBars(base, tf), range);
-    }
-
-    // Sub-hourly (1m, 3m, 5m, 15m, 30m): fetch live directly from Binance Vision
-    const binIv = BINANCE_INTERVAL_MAP[tf] ?? '15m';
-    const limit = Math.min(1000, range.limit ?? 1000);
-    const bars = await fetchBinanceRange('BTCUSDT', binIv, {
-      startTime: range.from,
-      endTime: range.to,
-      limit,
-    });
+    const bars = await (getArchiveBars(clean, tf, range) ?? fetchBinanceBars(clean, tf, range));
+    if (isNq(clean)) this.onStatus?.('delayed', nqFeedLabel(tf));
     return bars;
   }
 
   subscribe(ticker: string, timeframe: string, onBar: (bar: OHLCV) => void): () => void {
     const clean = ticker.toUpperCase();
-    if (clean === 'NQ1!' || clean === 'NQ=F') {
-      this.onStatus?.('delayed', 'NQ1! · 免费延迟档案');
+    const tf = normalizeTimeframe(timeframe);
+    const label = `${clean} ${timeframeLabel(tf)}`;
+    if (isGold(clean)) {
+      this.onStatus?.('delayed', `${label} · ${goldBase(tf) === '1D' ? '现货日线 · 新浪' : '历史分时 · 非实时'}`);
+      return () => {};
+    }
+    if (isNq(clean)) {
+      this.onStatus?.('delayed', nqFeedLabel(tf));
       return () => {};
     }
 
-    const tf = normalizeTimeframe(timeframe);
     const binIv = BINANCE_INTERVAL_MAP[tf];
     let closed = false;
     let ws: WebSocket | null = null;
@@ -497,25 +703,26 @@ export class FullHistoryProvider implements DataProvider {
     const wsSym = clean.toLowerCase();
     const startRestPoll = () => {
       if (closed || pollTimer !== null) return;
-      const pollIv = binIv ?? '1h';
-      this.onStatus?.('rest', `${clean} ${tf} · Binance 实时轮询`);
+      const detail = `${label} · Binance 实时轮询`;
+      this.onStatus?.('rest', detail);
+      let lastTime: number | undefined;
       const poll = async () => {
         if (closed) return;
-        try {
-          const latest = await fetchBinanceRange(clean, pollIv, { limit: 2 });
-          const last = latest[latest.length - 1];
-          if (last) {
-            if (!binIv) {
-              onBar({ ...last, time: bucketStartUtc(last.time, tf) });
-            } else {
-              onBar(last);
-            }
-          }
-        } catch {
-          this.onStatus?.('offline', `${clean} · 离线本地全历史模式`);
+        const latest = await fetchBinanceBars(clean, tf, { limit: 2 }).catch((err: unknown) => {
+          if (!closed) this.onStatus?.('offline', `${label} · 行情更新失败：${err instanceof Error ? err.message : String(err)}`);
+          return null;
+        });
+        if (closed) return;
+        const last = latest?.at(-1);
+        if (last) {
+          this.onStatus?.('rest', detail);
+          const previous = latest?.at(-2);
+          if (previous && previous.time === lastTime) onBar(previous);
+          onBar(last);
+          lastTime = last.time;
         }
+        if (!closed) pollTimer = window.setTimeout(poll, tf.endsWith('S') ? 1000 : 4000);
       };
-      pollTimer = window.setInterval(poll, 4000);
       void poll();
     };
 
@@ -523,10 +730,11 @@ export class FullHistoryProvider implements DataProvider {
       startRestPoll();
       return () => {
         closed = true;
-        if (pollTimer !== null) window.clearInterval(pollTimer);
+        if (pollTimer !== null) window.clearTimeout(pollTimer);
       };
     }
 
+    this.onStatus?.('ws', `${label} · 正在连接 Binance 实时流`);
     let hostIdx = 0;
     const connectWs = () => {
       if (closed) return;
@@ -550,9 +758,10 @@ export class FullHistoryProvider implements DataProvider {
       }, 4500);
 
       ws.onopen = () => {
+        if (closed) return;
         opened = true;
         window.clearTimeout(fallbackTimeout);
-        this.onStatus?.('ws', `${clean} ${tf} · Binance 0延迟 WS 实时`);
+        this.onStatus?.('ws', `${label} · Binance WS 实时`);
       };
 
       ws.onmessage = (evt) => {
@@ -594,7 +803,7 @@ export class FullHistoryProvider implements DataProvider {
 
     return () => {
       closed = true;
-      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
       try {
         ws?.close();
       } catch {

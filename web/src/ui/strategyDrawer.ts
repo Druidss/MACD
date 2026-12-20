@@ -1,7 +1,11 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import {
+  archiveKey,
+  getArchiveBars,
   getFullBtcSeries,
   loadManifest,
+  reloadArchives,
+  timeframeLabel,
   type DatasetManifest,
   type LiveFeedStatus,
 } from '../providers/fullHistoryProvider';
@@ -73,6 +77,7 @@ function renderEquitySvg(curve: Array<{ time: number; equity: number }>, initial
 
 export interface StrategyDrawerController {
   setFeedStatus(status: LiveFeedStatus, detail: string): void;
+  scheduleRefresh(): void;
   refreshBacktest(): Promise<void>;
 }
 
@@ -81,8 +86,9 @@ export function mountStrategyDrawer(
   resizer: HTMLElement,
   workspace: VelaWorkspace
 ): StrategyDrawerController {
+  const chartTools = workspace.root.querySelector<HTMLElement>('.vela-widget-bottombar');
   let activeTab: DrawerTab = 'tester';
-  let collapsed = false;
+  let collapsed = container.classList.contains('collapsed');
   let selectedStrategyKey: 'ema21' | 'ema26' = 'ema21';
   let tradeFilter: 'all' | 'win' | 'loss' = 'all';
   let dateRangePreset: 'all' | '3y' | '1y' | '6m' = 'all';
@@ -98,13 +104,126 @@ export function mountStrategyDrawer(
   let res21: BacktestResult | null = null;
   let res26: BacktestResult | null = null;
   let manifest: DatasetManifest | null = null;
+  let syncing = false;
+  let syncError = false;
+  let syncText = import.meta.env.DEV ? '页面在前台时每分钟自动检查；回放期间暂停' : '静态站只读 · 自动归档需本地开发服务';
+  let nextCheck = Date.now() + 8_000;
+  let refreshTimer: number | undefined;
+  const pendingArchives = new Set<string>();
   let editorPresetId = STRATEGY_PRESETS[0].id;
   let editorCode = STRATEGY_PRESETS[0].code;
   let editorMsg = { kind: '' as '' | 'ok' | 'err', text: '点击“编译并运行到图表”即可通过 PineTS 在当前 K 线图执行并打标' };
   let feedStatus: { status: LiveFeedStatus; detail: string } = {
     status: 'ws',
-    detail: 'BTCUSDT 1H · 正在连接 Binance 实时流',
+    detail: 'BTCUSDT 1h · 正在连接 Binance 实时流',
   };
+
+  function showStatus() {
+    const pill = container.querySelector<HTMLElement>('.tv-status-pill');
+    if (!pill) return;
+    const { chart, symbol, timeframe } = workspace.active;
+    const ticker = chart.data.resolve(symbol)?.ticker;
+    const tf = timeframeLabel(timeframe);
+    const gold = manifest?.xau;
+    let { status, detail } = feedStatus;
+    if (ticker === 'XAUUSD' && gold && manifest) {
+      const daily = archiveKey(ticker, timeframe, manifest) === 'XAU:1D';
+      const quote = gold.quote;
+      const last = daily ? '日线' : `历史至 ${gold.timeframes['5'].endUtc.slice(0, 10)}`;
+      detail = `XAU ${tf} · ${last}` + (quote ? ` · 买/卖 ${quote.bid} / ${quote.ask} · ${quote.time.slice(5, 16).replace('T', ' ')} UTC` : '');
+      status = 'delayed';
+    } else if (ticker === 'NQ1!' || ticker === 'NQ=F') {
+      detail = `NQ1! ${tf} · ${tf.endsWith('s') ? '本地秒线档案' : 'Yahoo 延迟行情'}`;
+      status = 'delayed';
+    }
+    pill.title = detail;
+    pill.innerHTML = `<span class="tv-status-dot ${status === 'delayed' || status === 'offline' ? 'delayed' : ''}"></span><span>${escapeHtml(detail)}</span>`;
+  }
+
+  function showSync() {
+    const btn = container.querySelector<HTMLButtonElement>('[data-refresh]');
+    if (btn) {
+      btn.disabled = syncing;
+      btn.textContent = syncing ? '同步中…' : syncError ? '同步异常' : '更新行情';
+      btn.title = syncText;
+      btn.classList.toggle('error', syncError);
+    }
+    const message = container.querySelector<HTMLElement>('[data-sync-text]');
+    if (message) message.textContent = syncText;
+    showStatus();
+  }
+
+  function replaying() {
+    return workspace.root.querySelector('.tv-replay') || workspace.cells().some(c => c.chart.replay.state.active);
+  }
+
+  function scheduleRefresh() {
+    if (!import.meta.env.DEV) return;
+    window.clearTimeout(refreshTimer);
+    if (!syncing && !document.hidden && !replaying()) {
+      refreshTimer = window.setTimeout(() => void refreshMarkets(false), Math.max(0, nextCheck - Date.now()));
+    }
+  }
+
+  async function refreshMarkets(manual: boolean) {
+    if (syncing || replaying() || (!manual && document.hidden)) return;
+    syncing = true;
+    syncError = false;
+    syncText = '正在检查 Binance、Yahoo、黄金日线及 Swissquote 报价…';
+    showSync();
+    try {
+      const res = await fetch('/api/market-refresh', { method: 'POST', headers: { 'X-MACD-Refresh': '1' } });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
+      if (typeof result.checkedAt !== 'string' || !Array.isArray(result.changed) || !result.errors) {
+        throw new Error('行情服务返回格式错误');
+      }
+      const errors = Object.entries(result.errors).map(([key, error]) => `${key}: ${error}`);
+      if (!replaying()) {
+        const fresh = await reloadArchives();
+        manifest = fresh.manifest;
+        for (const key of fresh.changed) pendingArchives.add(key);
+        if (activeTab === 'data') render();
+        const failed = new Set<string>();
+        await Promise.all(workspace.cells().map(async cell => {
+          const { chart, symbol, timeframe } = cell;
+          const ticker = chart.data.resolve(symbol)?.ticker;
+          const key = ticker && archiveKey(ticker, timeframe, fresh.manifest);
+          if (!ticker || !key || !pendingArchives.has(key) || replaying()) return;
+          if (ticker === 'BTCUSDT' && !manual) return; // Binance already streams into the live chart.
+          try {
+            // Vela can turn a failed fetch into a cached chart. Check the new file before replacing the old view.
+            const latest = await getArchiveBars(ticker, timeframe, { limit: 1 });
+            if (!latest?.length) throw new Error('没有可用 K 线');
+            if (replaying() || workspace.cell(cell.id) !== cell || cell.symbol !== symbol || cell.timeframe !== timeframe) return;
+            const range = chart.getVisibleRange();
+            const last = chart.replay.bounds?.last;
+            const scrolled = range && last && range.to < last;
+            await chart.setMarket({ force: true, visibleRange: scrolled ? range : undefined });
+          } catch (error) {
+            if (!failed.has(key)) errors.push(`${key}: ${error instanceof Error ? error.message : String(error)}`);
+            failed.add(key);
+          }
+        }));
+        if (!replaying()) for (const key of pendingArchives) if (!failed.has(key)) pendingArchives.delete(key);
+      }
+      syncError = errors.length > 0;
+      const checked = result.checkedAt.slice(0, 19).replace('T', ' ') + ' UTC';
+      syncText = `${checked} · ` + (syncError ? `更新异常，保留原行情 · ${errors.join('；')}`
+        : result.changed.length ? `已更新 ${result.changed.join('、')}` : '已检查，暂无新行情');
+      if (manual && !replaying()) workspace.toast(syncText, syncError ? 'error' : 'success');
+    } catch (error) {
+      syncError = true;
+      syncText = `同步失败：${error instanceof Error ? error.message : String(error)}`;
+      if (manual && !replaying()) workspace.toast(syncText, 'error');
+      console.error(syncText);
+    } finally {
+      syncing = false;
+      showSync();
+      nextCheck = replaying() ? 0 : Date.now() + 60_000;
+      scheduleRefresh();
+    }
+  }
 
   // Drag resizer
   let dragging = false;
@@ -423,13 +542,21 @@ export function mountStrategyDrawer(
     const btc1d = manifest?.btc.timeframes['1D'];
     const btc4h = manifest?.btc.timeframes['240'];
     const btc1h = manifest?.btc.timeframes['60'];
-    const nq1d = manifest?.nq.timeframes['1D'];
-    const nq1h = manifest?.nq.timeframes['60'];
+    const nq = manifest?.nq.timeframes;
+    const gold = manifest?.xau;
+    const quote = gold?.quote;
+    const nqCoverage = ['1D', '60', '15', '5', '2', '1', '1S'].map((tf) => {
+      const data = nq?.[tf];
+      if (!data?.bars) return '';
+      return `<div class="tv-info-line">${timeframeLabel(tf)}: ${data.bars.toLocaleString()} 根 (${escapeHtml(data.startUtc.slice(0, 10))} ~ ${escapeHtml(data.endUtc.slice(0, 10))})</div>`;
+    }).join('');
 
     return `
+      <div class="tv-sync-line" role="status"><span data-sync-text>${escapeHtml(syncText)}</span>
+        ${import.meta.env.DEV ? '<span>前台每分钟检查 · 回放暂停同步</span>' : ''}</div>
       <div class="tv-info-grid">
         <div class="tv-info-card">
-          <h4>BTC 全时间线仓库档案 + Binance 0延迟实时流</h4>
+          <h4>BTC 全时间线仓库档案 + Binance 实时流</h4>
           <div class="tv-info-line">创世区块: ${escapeHtml(manifest?.btc.genesisUtc ?? '2009-01-03T00:00:00Z')}（含早期无盘面日记录）</div>
           <div class="tv-info-line">1D 日线: ${btc1d ? `${btc1d.bars.toLocaleString()} 根 (${btc1d.startUtc.slice(0, 10)} ~ ${btc1d.endUtc.slice(0, 10)})` : '已内置'}</div>
           <div class="tv-info-line">4H K线: ${btc4h ? `${btc4h.bars.toLocaleString()} 根 (${btc4h.startUtc.slice(0, 10)} ~ ${btc4h.endUtc.slice(0, 10)})` : '已内置'}</div>
@@ -443,13 +570,28 @@ export function mountStrategyDrawer(
           </div>
         </div>
         <div class="tv-info-card">
+          <h4>XAUUSD · 现货黄金 / 美元</h4>
+          ${gold ? ['1D', '60', '5'].map(tf => {
+            const f = gold.timeframes[tf as keyof typeof gold.timeframes];
+            return `<div class="tv-info-line">${timeframeLabel(tf)}: ${f.bars.toLocaleString()} 根 (${escapeHtml(f.startUtc.slice(0, 10))} ~ ${escapeHtml(f.endUtc.slice(0, 10))})</div>`;
+          }).join('') : '<div class="tv-info-line">暂无黄金档案</div>'}
+          ${gold ? `<div class="tv-info-line">历史分时：rescoto · CC0。${escapeHtml(gold.dailyFrom.slice(0, 10))} 起日线由新浪 XAU 续接，不补造分时或成交量。</div>
+          <div class="tv-info-line tv-quote">${quote ? `Swissquote 买 / 卖 ${quote.bid} / ${quote.ask} · ${escapeHtml(quote.time)}` : '未取得 Swissquote 报价'}（不合成 K 线）</div>
+          <div class="tv-era-buttons">
+            <button class="tv-btn-secondary" data-era="xau-1D">黄金日线</button>
+            <button class="tv-btn-secondary" data-era="xau-60">历史 1h</button>
+            <button class="tv-btn-secondary" data-era="xau-5">历史 5m</button>
+          </div>` : ''}
+        </div>
+        <div class="tv-info-card">
           <h4>NQ1! 纳指期货数据源说明 (CME NQ=F)</h4>
-          <div class="tv-info-line">1D 日线: ${nq1d ? `${nq1d.bars.toLocaleString()} 根 (${nq1d.startUtc.slice(0, 10)} ~ ${nq1d.endUtc.slice(0, 10)})` : '已内置'}</div>
-          <div class="tv-info-line">1H K线: ${nq1h ? `${nq1h.bars.toLocaleString()} 根 (${nq1h.startUtc.slice(0, 10)} ~ ${nq1h.endUtc.slice(0, 10)})` : '已内置'}</div>
-          <div class="tv-info-line" style="color:#f59e0b;margin-top:4px;">注：CME 原生实时 NQ 行情需付费授权，当前接入免费历史/延迟档；BTC 为 Binance 免费 0 延迟实时源。</div>
+          ${nqCoverage || '<div class="tv-info-line">暂无 NQ 数据清单</div>'}
+          <div class="tv-info-line">其余周期由更短的 K 线合成。${nq?.['1S']?.bars ? '秒线使用本地导入数据。' : 'Yahoo 最细为 1m，秒线需导入真实 1s 数据。'}</div>
+          <div class="tv-info-line" style="color:#f59e0b;margin-top:4px;">NQ 为延迟历史档案，不含 CME 实时行情。</div>
           <div class="tv-era-buttons">
             <button class="tv-btn-secondary" data-era="nq-1d">切到 CME:NQ1! 日线</button>
             <button class="tv-btn-secondary" data-era="nq-1h">切到 CME:NQ1! 1H</button>
+            ${nq?.['1']?.bars ? '<button class="tv-btn-secondary" data-era="nq-1m">切到 CME:NQ1! 1m</button>' : ''}
             <button class="tv-btn-secondary" data-era="btc-1h">切回 BTC:BTCUSDT 1H</button>
           </div>
         </div>
@@ -467,7 +609,7 @@ export function mountStrategyDrawer(
   }
 
   function render(): void {
-    const dotCls = feedStatus.status === 'delayed' || feedStatus.status === 'offline' ? 'delayed' : '';
+    if (!chartTools) throw new Error('Missing Vela clock and chart settings');
     let bodyHtml = '';
     if (activeTab === 'tester') bodyHtml = renderTesterTab();
     else if (activeTab === 'trades') bodyHtml = renderTradesTab();
@@ -484,11 +626,9 @@ export function mountStrategyDrawer(
           <button class="tv-tab-btn ${activeTab === 'data' ? 'active' : ''}" data-tab="data">全历史数据 & 标注</button>
         </div>
         <div class="tv-drawer-header-right">
-          <span class="tv-status-pill" title="${escapeHtml(feedStatus.detail)}">
-            <span class="tv-status-dot ${dotCls}"></span>
-            <span>${escapeHtml(feedStatus.detail)}</span>
-          </span>
-          <button id="drawer-toggle-btn" class="tv-icon-btn" title="${collapsed ? '展开底部面板' : '折叠底部面板'}">
+          <span class="tv-status-pill"></span>
+          ${import.meta.env.DEV ? '<button data-refresh class="tv-btn-secondary">更新行情</button>' : ''}
+          <button id="drawer-toggle-btn" class="tv-icon-btn" aria-expanded="${!collapsed}" title="${collapsed ? '展开底部面板' : '折叠底部面板'}">
             ${collapsed ? '▲ 展开' : '▼ 折叠'}
           </button>
         </div>
@@ -496,10 +636,14 @@ export function mountStrategyDrawer(
       <div class="tv-drawer-body">${bodyHtml}</div>
     `;
 
+    // Move the live controls, not a copy: Vela owns the clock, timezone menu and active chart.
+    container.querySelector('#drawer-toggle-btn')!.before(chartTools);
+    showSync();
     bindEvents();
   }
 
   function bindEvents(): void {
+    container.querySelector('[data-refresh]')?.addEventListener('click', () => void refreshMarkets(true));
     container.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.tab as DrawerTab;
@@ -612,10 +756,14 @@ export function mountStrategyDrawer(
           else if (era === '2021') jumpToEra('BTC:BTCUSDT', '1D', '2020-10-01T00:00:00Z', '2022-06-01T00:00:00Z', 'BTC 2021 周期');
           else if (era === 'all-btc') jumpToEra('BTC:BTCUSDT', '1D', '2010-08-18T00:00:00Z', new Date().toISOString(), 'BTC 2010–至今 全部日线');
           else if (era === 'nq-1d') jumpToEra('CME:NQ1!', '1D', '2018-01-01T00:00:00Z', new Date().toISOString(), 'CME NQ1! 日线');
-          else if (era === 'nq-1h') {
+          else if (era === 'nq-1h' || era === 'nq-1m') {
+            const tf = era === 'nq-1m' ? '1' : '60';
             workspace.active.setSymbol('CME:NQ1!');
-            workspace.active.setTimeframe('60');
-            workspace.toast('已切换到 CME:NQ1! 1H', 'info');
+            workspace.active.setTimeframe(tf);
+            workspace.toast(`已切换到 CME:NQ1! ${timeframeLabel(tf)}`, 'info');
+          } else if (era?.startsWith('xau-')) {
+            workspace.active.setSymbol('SPOT:XAUUSD');
+            workspace.active.setTimeframe(era.slice(4));
           } else if (era === 'btc-1h') {
             workspace.active.setSymbol('BTC:BTCUSDT');
             workspace.active.setTimeframe('60');
@@ -632,20 +780,28 @@ export function mountStrategyDrawer(
   void loadManifest().then((m) => {
     manifest = m;
     render();
+  }).catch(error => {
+    syncError = true;
+    syncText = `读取行情清单失败：${error instanceof Error ? error.message : String(error)}`;
+    showSync();
+    workspace.toast(syncText, 'error');
   });
+
+  workspace.on('cell:active', showStatus);
+  workspace.on('state:changed', showStatus);
+  if (import.meta.env.DEV) {
+    scheduleRefresh();
+    document.addEventListener('visibilitychange', scheduleRefresh);
+  }
 
   render();
   void refreshBacktest();
 
   return {
+    scheduleRefresh,
     setFeedStatus(status: LiveFeedStatus, detail: string) {
-      feedStatus = { status, detail };
-      const pill = container.querySelector('.tv-status-pill');
-      if (pill) {
-        const dotCls = status === 'delayed' || status === 'offline' ? 'delayed' : '';
-        pill.setAttribute('title', detail);
-        pill.innerHTML = `<span class="tv-status-dot ${dotCls}"></span><span>${escapeHtml(detail)}</span>`;
-      }
+      if (status !== 'delayed') feedStatus = { status, detail };
+      showStatus();
     },
     refreshBacktest,
   };

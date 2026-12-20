@@ -53,12 +53,23 @@ function buildStrategyPine(entryEma: number, exitEma: number, title: string): st
   return safeBase;
 }
 
+export const PRICE_EMA = {
+  name: 'EMA 6/26/52',
+  script: `//@version=5
+indicator("EMA 6/26/52", shorttitle="EMA 6/26/52", overlay=true)
+plot(ta.ema(close, 6),  "EMA6",  color=#FFFFFF, linewidth=1)
+plot(ta.ema(close, 26), "EMA26", color=#FF9800, linewidth=1)
+plot(ta.ema(close, 52), "EMA52", color=#2962FF, linewidth=2)
+`,
+};
+
 export const CLASSIC_MACD_PINE = `//@version=5
 indicator("MACD 经典副图 (12, 26, 9)", shorttitle="MACD", overlay=false)
 fastLen = input.int(12, "快线周期")
 slowLen = input.int(26, "慢线周期")
 sigLen  = input.int(9,  "信号线周期")
-[dif, dea, hist] = ta.macd(close, fastLen, slowLen, sigLen)
+[dif, dea, _] = ta.macd(close, fastLen, slowLen, sigLen)
+hist = 2 * (dif - dea)
 hline(0, "零轴", color=color.new(color.gray, 60))
 histColor = hist >= 0 ? (hist[1] < hist ? #26A69A : #B2DFDB) : (hist[1] < hist ? #FFCDD2 : #FF5252)
 plot(hist, "量能柱", style=plot.style_histogram, color=histColor, linewidth=2)
@@ -89,7 +100,7 @@ export const STRATEGY_PRESETS: StrategyPreset[] = [
     id: 'macd-sub',
     name: 'MACD 经典副图 (12, 26, 9)',
     shortName: 'MACD 副图',
-    description: '标准 TradingView 配色 MACD 副图（DIF / DEA / 四色能量柱）',
+    description: 'MACD 副图（DIF / DEA / 四色能量柱 = 2 × (DIF − DEA)）',
     entryEma: 12,
     exitEma: 26,
     code: CLASSIC_MACD_PINE,
