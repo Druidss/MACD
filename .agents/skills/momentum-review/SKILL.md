@@ -3,7 +3,7 @@ name: momentum-review
 description: 在 MACD 项目按动态主级别框架复盘 BTC、NQ 的动能交易：找归零轴的主级别、单间背离级别和真正落在末圈里的嵌套级别，判定反抽反弹、反手与内部短线，生成并核对交割单与四层面板 review.html。涉及归零轴、单间、嵌套、次四与 V 反、离场反手和传递时使用。
 ---
 
-从仓库根目录读取 docs/momentum/README.md 的规则，按需再读 book.md、homework.md、markups.md、figma.json 和 data.md。用 docs/momentum/sources.md 区分原始资料、本人更正和模型假设。级别要动态判断，不写死倍数；画板日期、点位和品种特例不得写入交易判断。
+从仓库根目录先读 docs/口述原话.md（本人口述原话；与整理版冲突时，以原话和 sources.md 里的本人更正为准），再读 docs/momentum/README.md 的规则，按需再读 book.md、homework.md、markups.md、figma.json 和 data.md。用 docs/momentum/sources.md 区分原始资料、本人更正和模型假设。级别要动态判断，不写死倍数；画板日期、点位和品种特例不得写入交易判断。
 
 ## 判读步骤
 
@@ -42,4 +42,4 @@ description: 在 MACD 项目按动态主级别框架复盘 BTC、NQ 的动能交
 - 打开 review.html，对齐极值、确认和实际成交。复测只标前后堆，不标 U1、U2。用本地 Fake TV 的四图定位检查每格价格与 MACD 上的竖线；离场结构须等于反手单的入场结构。
 - 引用每笔成交时带 `#品种-成交开盘UTC分钟` 单号。默认简述形态、进出场条件、失效与结果；时间价位放到「成交数据」。未进场、未成交、持仓、已平分开，不把浮动计入已平。
 - 漏单检查按「已确认拐点 → 单间 → U2 内嵌套 / 同圈复测 → 管理级别与持仓」逐层排查。相同拐点、同刻反手不重复列为漏单，同向持仓不叠仓。按品种和形态筛选，按实际成交价独立复算已平的 `Σr` 与 `∏(1+r)−1`，不混入浮动、待成交或其他品种。
-- 遇到新的口述规则，先更新 docs/momentum/README.md，再改 scripts/dynamic_review.py 和页面说明。小级别数据缺失或无法验证时要明说。
+- 遇到新的口述规则，先把原话追加到 docs/口述原话.md 的补充段并注明日期，再更新 docs/momentum/README.md、scripts/dynamic_review.py 和页面说明。小级别数据缺失或无法验证时要明说。
