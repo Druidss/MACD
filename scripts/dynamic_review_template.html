@@ -92,12 +92,13 @@ let cur = linked?.id, tab = params.get('at') || 'entry';
 const fmt = m => { const d = new Date(m * 60000); return d.toISOString().slice(0, 16).replace('T', ' '); };
 const pct = v => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
 const gain = v => v === null ? '—' : `<b class="gain ${v >= 0 ? 'pos' : 'neg'}">${pct(v)}</b>`;
-const shortRule = '三层是归轴后再起的走势、第一代单间、末圈内嵌套。反抽走底才短多，反弹走顶才短空；不在首次归轴时进，也不要求每层三圈。';
+const ticket = c => c ? `#${c.id} · ${fmt(c.entry_t)} UTC` : '';
+const shortRule = '核心单（12h 及以上确认）持仓时，不足以反转核心级别的小级别反向两层结构只开一笔部分仓位的对冲单。对冲单不反手、不改核心单：单间 DIF 回轴即平，小时收盘越过结构极值或任一层 DIF 失效止损，核心单离场时同步平仓。';
 document.getElementById('numbers').onchange = e => document.body.classList.toggle('numbers', e.target.checked);
 
 function stages(c) {
   const entry = { stack:c.stack, price:c.price, path:c.path, return_t:c.return_t, phase_t:c.phase_t };
-  const retest = c.phase === 'start' || c.phase === 'end';
+  const retest = c.phase === 'start' || c.phase === 'end' || c.retest;
   return [
     { ...entry, id:'entry', label:'入场', color:'#eef3ff', t:c.entry_t },
     { ...entry, id:'structure', label:retest ? '分立复测' : '嵌套定位', color:'#51d6c3', t:c.extreme,
@@ -148,12 +149,12 @@ function buttons(el, opts, get, set) {
 function render() {
   document.getElementById('meta').textContent = `${D.meta.start} 至 ${D.meta.generated} UTC · 收益按品种分算，只计已平，未扣费`;
   buttons(document.getElementById('mf'), [['全部', '全部'], ['BTC', 'BTC'], ['NQ', 'NQ']], () => market, v => market = v);
-  buttons(document.getElementById('kf'), [[0, '主账'], [1, '形态一'], [2, '形态二'], [3, '形态三 · 短线']], () => kind, v => kind = v);
+  buttons(document.getElementById('kf'), [[0, '核心单'], [1, '形态一'], [2, '形态二'], [3, '对冲单']], () => kind, v => kind = v);
   const list = filtered();
   const closed = list.filter(c => !c.open);
   const wins = closed.filter(c => c.pct > 0).length;
   const symbols = Object.keys(D.meta.returns).filter(symbol => market === '全部' || market === symbol);
-  const book = ['主账', '形态一', '形态二', '短线独立账'][kind];
+  const book = ['核心单', '形态一', '形态二', '对冲单（部分仓位）'][kind];
   document.getElementById('returns').innerHTML =
     `<div class="muted">${book} · 只计已平，未扣费</div>` + symbols.map(symbol => {
       const r = D.meta.returns[symbol][kind];
@@ -169,7 +170,7 @@ function render() {
     const url = new URL(location.protocol === 'file:' ? 'http://127.0.0.1:5173/momentum-review.html' : location.href);
     url.search = new URLSearchParams({ probe:key });
     const why = p.why || `18h 归带再起，90m ${p.outer} 次${p.direction}。末次与 ${p.overlaps} 圈 30m 重叠，${p.inside} 圈从内部起。${p.confirmed ? '已确认' : '未确认'}同一拐点的两层背离`;
-    el.insertAdjacentHTML('beforeend', `<div class="probe"><b>${p.why ? '#' + key : p.market} · ${p.path}</b>
+    el.insertAdjacentHTML('beforeend', `<div class="probe"><b>${p.why ? `#${key} · ${fmt(p.t)} UTC` : p.market} · ${p.path}</b>
       <div>${why}。</div><span class="muted">观察，不计收益</span>
       <a href="${url.href}" target="_blank" rel="noopener">四图核对 ↗</a></div>`);
   }
@@ -181,8 +182,9 @@ function render() {
     const d = document.createElement('button');
     d.className = 'item' + (cur === c.id ? ' on' : '');
     d.innerHTML = `<span class="row"><b>#${c.id} · <span class="${c.side === '多' ? 'pos' : 'neg'}">${c.side}</span></b><span>${c.open ? '浮动 ' : ''}${gain(c.pct)}</span></span>
+      <span class="row muted">${fmt(c.entry_t)} → ${c.exit_t ? fmt(c.exit_t) : c.open ? '持仓中' : '待开盘'}</span>
       <span class="row">${c.path}<span class="tag">${c.exit_kind === 'pending' ? '待平' : c.open ? '持仓中' : c.reverse_id ? '已反手' : '已平'}</span></span>
-      <span class="muted">${c.form}</span><span class="row muted figures">${fmt(c.entry_t)}</span>`;
+      <span class="muted">${c.form}</span>`;
     d.onclick = () => { cur = c.id; tab = 'entry'; render(); document.getElementById('detail').scrollTop = 0; };
     el.appendChild(d);
   }
@@ -199,9 +201,8 @@ function detail(c) {
   const el = document.getElementById('detail');
   if (!c) {
     if (location.protocol !== 'file:') history.replaceState(null, '', `?book=${kind}`);
-    el.innerHTML = kind === 3 ? `<h1>形态三 · 反抽或反弹终结</h1><p>${shortRule}</p>
-      <p>当前没有符合条件的短线成交。观察不计收益，滚仓显示「—」。</p>
-      <p class="muted">慢线先离轴再归带，快线回轴再起。只有双线同侧或快线再起，不算第一层。单间快线回轴、任一层背离失效或小时收盘越过结构极值就平仓。</p>`
+    el.innerHTML = kind === 3 ? `<h1>对冲单</h1><p>${shortRule}</p>
+      <p>当前筛选没有对冲成交。观察不计收益，滚仓显示「—」。</p>`
       : `<p class="muted">没有符合条件的单子。</p>${blockedHtml()}`;
     return;
   }
@@ -209,20 +210,23 @@ function detail(c) {
   const focus = views.find(v => v.id === tab);
   if (!focus) return unavailable();
   const next = byId.get(c.reverse_id);
+  const again = byId.get(c.again_id);
   const related = c.parent_id ? [byId.get(c.parent_id)] : D.cards.filter(x => x.parent_id === c.id);
   if (location.protocol !== 'file:') history.replaceState(null, '', href(c, tab));
   el.innerHTML = `
-    <div class="row"><h1>#${c.id} · 做${c.side}　${c.form}</h1>${next ? `<a href="${href(next, 'entry')}">反手单 #${next.id} →</a>` : ''}</div>
+    <div class="row"><h1>${ticket(c)} · 做${c.side}　${c.form}</h1>${next ? `<a href="${href(next, 'entry')}">反手单 ${ticket(next)} →</a>` : ''}</div>
     <dl class="rules">
-      <dt>入场</dt><dd>${c.entry_rule}</dd>
+      <dt>入场</dt><dd><b>${c.entry_line}</b></dd>
+      <dt>${c.open ? '状态' : '离场'}</dt><dd><b>${c.exit_line}</b> · ${c.open ? '浮动 ' : ''}${gain(c.pct)}</dd>
+      <dt>进场条件</dt><dd>${c.entry_rule}</dd>
       <dt>慢线</dt><dd>${focus.slow ? `${focus.lv} ${focus.slow} · ${focus.n === 1 ? '首次' : '再次'}归轴接管`
         : `${c.main} ${c.slow} · ${c.return_t ? '本轮已归轴' : '不以归轴入场'}`}</dd>
-      <dt>离场</dt><dd>${c.exit_rule}</dd>
-      <dt>失效</dt><dd>${c.invalid_rule}</dd>
-      <dt>${c.open ? '状态' : '结果'}</dt><dd><b>${c.reason}</b> · ${c.open ? '浮动 ' : ''}${gain(c.pct)}</dd>
-      ${related.length ? `<dt>${c.parent_id ? '同期主账' : '独立短线'}</dt><dd>${related.map(x => `<a href="${href(x,'entry')}">#${x.id}</a>`).join('　')}</dd>` : ''}
+      <dt>离场条件</dt><dd>${c.exit_rule}</dd>
+      <dt>止损</dt><dd>${c.invalid_rule}</dd>
+      ${c.rolls.length ? `<dt>止损移动</dt><dd>${c.rolls.map(r => `${fmt(r.t)} UTC 同向 ${r.path} 在更远极值再确认，止损 ${r.before} → ${r.stop}`).join('；')}</dd>` : ''}
+      ${again ? `<dt>重新入场</dt><dd>原单 <a href="${href(again, 'entry')}">${ticket(again)}</a> 止损后同向结构再次确认</dd>` : ''}
+      ${related.length ? `<dt>${c.parent_id ? '保护的核心单' : '对冲单'}</dt><dd>${related.map(x => `<a href="${href(x,'entry')}">${ticket(x)}</a>`).join('　')}</dd>` : ''}
     </dl>
-    <div class="figures muted">入场 ${fmt(c.entry_t)} · ${c.entry}　失效 ${c.stop}　${c.exit_t ? `离场 ${fmt(c.exit_t)} · ${c.exit}` : `最新收盘 ${c.mark}`}</div>
     <div class="tabs">${views.map(v => `<button data-t="${v.id}" class="${v === focus ? 'on' : ''}" style="--accent:${v.color}">${v.label}</button>`).join('')}
       <a class="jump" target="_blank" rel="noopener" href="${href(c, focus.id, true)}">四图定位 ↗</a>
     </div>
@@ -236,13 +240,14 @@ function detail(c) {
     ${blockedHtml()}
     <details><summary>判定规则与图例</summary>
       <p>形态一：主级别 DEA 首次回带，水上做反弹多，水下做反抽空。上级反向单间否决。形态二：内部背离、终结与反手。纯两层时，主级别是被终结的级别，不是第三个背离，也不要求叠加归轴。</p>
-      <p>主归轴最低 12h，内层最低 15m。形态三：${shortRule} 三圈只比较相邻的后两圈。单间快线回轴就平，短线单独模拟，不与主账共用本金或合并滚仓。</p>
+      <p>主归轴最低 12h，内层最低 15m。对冲单：${shortRule} 对冲单单独记账，不与核心单合并滚仓。</p>
+      <p>核心单：12h 及以上确认进场，只在 12h 收盘越过结构极值时止损；同级别同向结构在更远极值再次确认时，止损移到新极值；止损后 6 根管理级别 K 线内同向结构再确认即重新入场。反手至少要管理级别次3（约 1/8）的反向两层结构，例如 4D 至少要 12h 底部；终结阶段三可用 1/12 以内的第一代；更大级别的阶段三终结直接反手。大级别背离尚在形成（U2 的 DIF 不到 U1 一半）时，小级别两圈都在其 U2 内的背离可作入场或重新入场（大级别幸运点 = 小级别理性点），但只有终结了不小于核心级别的阶段三才可反手。</p>
       <p>慢线须先充分离轴再向轴收回带内。贴轴不重复数，带宽扩大不算回归。带内轻穿只观察，不能凭原侧开仓或接管，也不是持仓的有效穿轴离场。普通反手还须确认原仓运行后才形成两圈，且对应持仓走势的顶或底。</p>
       <p>单间比较同段相邻两圈的 DIF。内层两圈都要在外层 U2 内，并指向同一极值。近双顶或近双底只允许一层。通常反手的单间不能小于进场单间的一半，阶段三可由任一有效第一代终结。</p>
       <p>若经第一代传递，第一代的两圈须在管理级别本轮再离轴后，单间两圈也须在第一代第二圈内，并核对相同拐点。紫线标第一代再离轴，它不是第三层背离。</p>
       <p>先确认行情的阶段三，再判断是否开仓或反手，不要求之前有一笔特定成交。原级别回抽、第一代轻穿、内部同圈分立衰减可提示启动。终结须在原级别再离轴或同一第一代隐形再抽后，内部再度衰减且有上级归轴。未回轴的两个柱堆不算两圈。失效或顺向有效穿轴只平仓。</p>
       <p>靠近零轴只作观察，确认后才接管，保留原失效条件。周线按自然周。青线为极值所在 K 线，不是成交；黄线为外层 U2 起点或初测。白线为入场，粉线为离场，金线为接管，蓝线表示持仓跟踪。选中竖线之后为事后走势。</p>
-      <p>收盘确认，下一可用小时开盘成交。同品种不叠仓。简单收益率累加已平单收益；滚仓收益率逐单全额再投入，连乘各单的（1 + 收益率）再减 1。按当前筛选分别计算，不混算品种，不含浮动、费用或滑点。</p>
+      <p>失效或顺向有效穿轴只平仓。收盘确认，下一可用小时开盘成交。同品种核心单不叠仓，对冲单最多一笔。简单收益率累加已平单收益；滚仓收益率逐单全额再投入，连乘各单的（1 + 收益率）再减 1。按当前筛选分别计算，不混算品种，不含浮动、费用或滑点。单号是成交开盘的 UTC 分钟数，旁边均写出对应时间。</p>
       <p>BTC 来自 Binance。NQ 用 Yahoo 连续合约成交；BARS 历史分钟和 Yahoo 近期分钟分开计算，极值与小时线核对，不跨来源配圈。盘中按美东交易时段分桶。四图使用同一批历史 K 线，需启动本地 Fake TV。</p>
     </details>`;
   el.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; detail(c); });
@@ -252,7 +257,7 @@ function detail(c) {
 function heldHtml(rows, label) {
   if (!rows.length) return '';
   return `<details><summary>持仓内未另开仓的${label}</summary><ul class="lines">${rows.map(x =>
-    `<li><span class="figures">${fmt(x.t)} · </span>${x.side} · ${x.turn ? (x.turn === 'start' ? '启动' : '终结') + ' · ' : ''}${x.path} — ${x.why}</li>`).join('')}</ul></details>`;
+    `<li><span>${fmt(x.t)} UTC · </span>${x.side} · ${x.turn ? (x.turn === 'start' ? '启动' : '终结') + ' · ' : ''}${x.path} — ${x.why}</li>`).join('')}</ul></details>`;
 }
 
 function blockedHtml() {
@@ -363,9 +368,9 @@ async function split(c) {
   const next = byId.get(c.reverse_id);
   document.title = `#${c.id} · ${c.form} · ${focus.label} · 四图复盘`;
   document.getElementById('detail').innerHTML = `
-    <nav class="tabs"><a href="${href(c, tab)}">← 交割单</a><b>#${c.id} · 做${c.side}　${c.form}</b>
+    <nav class="tabs"><a href="${href(c, tab)}">← 交割单</a><b>${ticket(c)} · 做${c.side}　${c.form}</b>
       ${views.map(v => `<a href="${href(c, v.id, true)}" class="${v === focus ? 'on' : ''}" style="--accent:${v.color}">${v.label}</a>`).join('')}
-      ${next ? `<a href="${href(next, 'entry', true)}">反手单 #${next.id} →</a>` : ''}
+      ${next ? `<a href="${href(next, 'entry', true)}">反手单 ${ticket(next)} →</a>` : ''}
       <button class="jump" id="align" disabled>重新校准</button>
     </nav>
     <div id="quad"></div>`;
@@ -376,9 +381,9 @@ function showProbe(key) {
   const p = D.meta.probes[key];
   if (!p) return unavailable();
   document.body.classList.add('split');
-  const name = p.why ? `#${key}` : p.market;
+  const name = p.why ? `#${key} · ${fmt(p.t)} UTC` : p.market;
   document.title = `${name} · ${p.path} · 观察`;
-  document.getElementById('detail').innerHTML = `<nav class="tabs"><a href="?book=${p.kind}">← ${p.kind === 3 ? '短线' : '形态二'}</a>
+  document.getElementById('detail').innerHTML = `<nav class="tabs"><a href="?book=${p.kind}">← ${['核心单', '形态一', '形态二', '对冲单'][p.kind]}</a>
     <b>${name} · ${p.path} · 观察，不计收益</b>${p.why ? `<span class="muted">${p.why}</span>` : ''}
     <button class="jump" id="align" disabled>重新校准</button></nav><div id="quad"></div>`;
   return quad(p.market, p, [

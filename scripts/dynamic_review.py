@@ -52,7 +52,10 @@ APPROACH = 2.5  # main DEA counts as near zero within this multiple of the band
 CHILD = (2, 12)  # single-divergence level inside the main level
 NEST = (2, 16)  # nested level inside the single-divergence level
 EQUAL, WEAK = 0.003, 0.7  # weak double top/bottom: within 0.3%, DIF at most 70%
+FORMING = 0.5  # an unconfirmed large-level divergence must show at most half of U1's DIF
 PIVOT = {"BTC": 0.03, "NQ": 0.015}
+CORE = 720  # core orders are confirmed on 12h or longer and stop only on a 12h close
+REVERSE = 8  # a core reverses only on a first generation within 1/2..1/8 of its level (4D needs >= 12h)
 
 
 def label(m):
@@ -67,6 +70,11 @@ def label(m):
 
 def utc(t):
     return datetime.fromtimestamp(t / 1000, UTC).strftime("%Y-%m-%d %H:%M") if t else ""
+
+
+def ticket(tid):
+    """Trade IDs end with the fill's UTC minute; always show that time next to them."""
+    return f"#{tid}（{utc(int(tid.rsplit('-', 1)[1]) * MIN)} UTC）"
 
 
 def realized_returns(trades):
@@ -298,7 +306,7 @@ class Level:
         self.events, self.zeros, self.approaching = [], [], []
         self.units = {1: [], -1: []}
         self.rebound = [None] * len(bars)
-        near = []
+        near = self.near = []
         fast = slow = dea = tr = None
         prev_c = None
         seg, armed, returns, origin = 0, False, 0, None
@@ -460,6 +468,38 @@ class Level:
                 return z
         return None
 
+    def one_segment(self, s, a, b):
+        """No opposite departure separates a and b, mirroring the cycle reset."""
+        for j in range(max(self.at(a), 0), self.at(b) + 1):
+            if s * self.dea[j] < -self.near[j] or (s * self.dea[j] < 0 and s * self.dif[j] < -OPEN * self.near[j]):
+                return False
+        return True
+
+    def forming(self, s, c, inner, price):
+        """U2 still running at c: price beyond U1 with clearly weaker DIF. The
+        larger level's lucky extreme, confirmed only by a smaller pair."""
+        for k, u in enumerate(self.units[s]):
+            if u["known"] <= c and u["start"] <= inner and (u["end"] is None or u["end"] > c):
+                break
+        else:
+            return None
+        u1 = self.units[s][k - 1] if k else None
+        if (not u1 or not u1["end"] or u1["end"] > u["start"] + self.span or u1["power"] < u1["ref"]
+                or not self.one_segment(s, u1["start"], c)):
+            return None
+        a, b = self.at(u["start"]) + 1, self.at(c)
+        if b < a:
+            return None
+        j = max(range(a, b + 1), key=lambda i: s * self.dif[i])
+        peak = s * self.dif[j]
+        if s * (price - u1["price"]) <= 0 or peak > FORMING * u1["power"]:
+            return None
+        last = self.at(u["end"]) if u["end"] else len(self.bars) - 1
+        invalid = next((self.close_t[i] for i in range(b + 1, last + 1) if s * self.dif[i] >= u1["power"]), None)
+        return dict(side=-s, m=self.m, prior=None, u1=u1, reset=u1["end"],
+                    u2=dict(start=u["start"], at=None, price=price, power=peak, pt=self.bars[j][0]),
+                    confirm=c, invalid=invalid, end=u["end"], double=False, forming=True)
+
 
 def ok(e, t):
     return e["confirm"] <= t and (e["invalid"] is None or e["invalid"] > t)
@@ -558,6 +598,73 @@ class Market:
                         seen.add(key)
                         found.append(best)
         return sorted(found, key=lambda st: (st["sig"], -st["L"].m))
+
+    def forming_catalog(self):
+        """A >=12h single still in U2 (lucky extreme) confirmed by a smaller
+        two-cycle divergence inside that U2. Intermediate levels are single
+        non-divergent arcs, so the nested level can be several generations down."""
+        found = []
+        singles = [L for L in self.single_levels() if L.m >= CORE and L not in self.minute_feeds]
+        for typ, pt, pivot in self.swings:
+            side, best = -typ, None
+            for K in self.scales:
+                for e in self.singles_at(K, side, pt):
+                    if e["double"]:
+                        continue
+                    for L in singles:
+                        if L.m < 2 * K.m:
+                            continue
+                        ev = L.forming(typ, e["confirm"], e["u1"]["start"], e["u2"]["price"])
+                        sig = max(pivot, e["confirm"])
+                        if not ev or not ok(e, sig) or (ev["invalid"] and ev["invalid"] <= sig):
+                            continue
+                        ev["u2"]["at"] = e["u2"]["at"]
+                        key = (-L.m, sig, -K.m)
+                        if best is None or key < best[0]:
+                            best = (key, dict(side=side, L=L, ev=ev, K=K, e2=e, extreme=max(pt, e["u2"]["at"]),
+                                              pivot=pivot, sig=sig, forming=True))
+            if best:
+                found.append(best[1])
+        return found
+
+    def retest_catalog(self):
+        """A >=12h one-cycle retest (separated, weaker histogram at the same or a
+        further extreme) with a two-cycle divergence inside after the first test."""
+        pivots = {(s, pt // HOUR * HOUR): known for s, pt, known in self.swings}
+        found = []
+        for R in self.levels.values():
+            if R.m < CORE:
+                continue
+            for r in R.retests:
+                side = r["side"]
+                col = 3 if side > 0 else 2
+                a, b = (self.retest_point(R, r[k], col) for k in ("first", "second"))
+                known = b and pivots.get((-side, b["at"] // HOUR * HOUR))
+                if not a or not known:
+                    continue
+                best = None
+                for K in self.scales:
+                    if 2 * K.m > R.m:
+                        continue
+                    for e in self.events(K, side, b["at"] - R.span, b["at"] + 4 * R.span):
+                        if (e["double"] or e["u1"]["start"] < a["at"] or e["u2"]["at"] // HOUR != b["at"] // HOUR
+                                or not math.isclose(e["u2"]["price"], b["price"])):
+                            continue
+                        sig = max(known, r["confirm"], e["confirm"])
+                        if ok(e, sig) and (r["invalid"] is None or r["invalid"] > sig) and (best is None or (sig, -K.m) < best[0]):
+                            best = ((sig, -K.m), K, e)
+                if not best:
+                    continue
+                (sig, _), K, e = best
+                ev = dict(side=side, m=R.m, prior=None, reset=None, confirm=r["confirm"], invalid=r["invalid"],
+                          end=None, double=False, retest=True,
+                          u1=dict(start=a["at"], at=a["at"], price=a["price"], power=a["power"], pt=a["pt"],
+                                  height=a["height"]),
+                          u2=dict(start=b["at"], at=b["at"], price=b["price"], power=b["power"], pt=b["pt"],
+                                  height=b["height"]))
+                found.append(dict(side=side, L=R, ev=ev, K=K, e2=e, extreme=max(b["at"], e["u2"]["at"]),
+                                  pivot=known, sig=sig, retest=True))
+        return found
 
     def retest_point(self, K, wave, col):
         # A multi-hour candle's opening is not necessarily the swing hour.
@@ -867,66 +974,28 @@ class Market:
         value = px if tf is not None else pos["mark"]
         pos["pct"] = (value / pos["entry"] - 1) * 100 * pos["d"]
 
-    def counter_context(self, st, t, observations=None):
-        """Trade the end of a renewed reaction, never the first return or a sign alone."""
-        s, e = -st["side"], st["ev"]
-        if st["L"].m >= min(MAINS) or (e["end"] and e["end"] <= t):
-            return None
-        unconfirmed = None
-        for m in self.mains:
-            M = self.levels[m]
-            phase = self.terminal(st, M)
-            if not phase or M.rebound[M.at(t)] != M.rebound[M.at(st["sig"])]:
-                continue
-            a, b = M.at(e["u2"]["start"]), M.at(t)
-            if a < 0 or any(s * M.dea[j] <= 0 or s * M.dif[j] <= 0 for j in range(a, b + 1)):
-                continue
-            z = M.reaction_return(st["sig"])
-            if z:
-                return M, phase, z
-            unconfirmed = unconfirmed or M
-        if unconfirmed and observations is not None:
-            observations.append((3, unconfirmed, st, "快线已再起，内部两层成立，但本轮没有慢线先离轴再归带"))
+    def close_beyond(self, L, d, level, t0, t1):
+        """First close of L after t0, and no later than t1, beyond the stop level."""
+        i = bisect_right(L.close_t, t0)
+        while i < len(L.bars) and (t1 is None or L.close_t[i] <= t1):
+            if d * (L.bars[i][4] - level) < 0:
+                return L.close_t[i]
+            i += 1
         return None
 
-    def counters(self, structs, main, observations=None):
-        """Simulate one non-overlapping short-duration book per instrument."""
-        trades, used = [], set()
-        through = self.base_t[-1] + HOUR
-        for st in sorted(structs, key=lambda x: (x["sig"], -x["L"].m, -x["K"].m)):
-            sig, d = st["sig"], st["side"]
-            wick = st["extreme"] // HOUR
-            if sig < START or (d, wick) in used:
-                continue
-            if trades and (not trades[-1]["exit_t"] or sig < trades[-1]["exit_t"]):
-                continue
-            tf, px = self.fill(sig)
-            if not tf or not all(ok(st[k], tf) for k in ("ev", "e2")):
-                continue
-            if any(p["entry_t"] <= tf and p["d"] == d and p["st"]["extreme"] // HOUR == wick for p in main):
-                continue
-            context = self.counter_context(st, tf, observations)
-            if not context:
-                continue
-            M, phase, z = context
-            parent = next((p["id"] for p in main if p["entry_t"] <= tf < (p["exit_t"] or math.inf)), None)
-            stop = self.stop_level(st, tf)
-            st = dict(st, outer=unit_count(st["ev"], phase), inner=unit_count(st["e2"], st["ev"]["u2"]["start"]))
-            pos = dict(id=f"{self.name}-S-{tf // MIN}", st=st, form=3, M=M, active=M, phase=phase,
-                       z=z, parent=parent, d=d, signal=sig,
-                       entry_t=tf, entry=px, stop=stop, transfers=[], inside={}, target=False)
-            exits = [
-                (self.stop_time(d, stop, tf, through), "price", "收盘跌破结构低点" if d > 0 else "收盘突破结构高点"),
-                (st["ev"]["invalid"], "dif", "单间 DIF 背离失效"),
-                (st["e2"]["invalid"], "dif", "嵌套 DIF 背离失效"),
-                (st["ev"]["end"], "target", f"{label(st['L'].m)} 单间 DIF 回轴"),
-            ]
-            out = min((x for x in exits if x[0] and tf < x[0] <= through), key=lambda x: x[0],
-                      default=(None, "open", "短线持仓中 · 尚未触发"))
-            self.settle(pos, *out)
-            trades.append(pos)
-            used.add((d, wick))
-        return trades
+    def adequate(self, M, L):
+        """Only a first generation within 1/2..1/8 of the managed level can end it."""
+        return CHILD[0] <= M.m / L.m <= REVERSE
+
+    def too_small(self, M, L):
+        need = min((m for m in self.levels if m < M.m and M.m / m <= REVERSE), default=M.m)
+        return f"{label(L.m)} 不足以反转 {label(M.m)}（至少 {label(need)}）"
+
+    def at_extreme(self, pos, st):
+        """The structure's extreme is the held move's actual high or low so far."""
+        d, col = pos["d"], 2 if pos["d"] > 0 else 3
+        a, b = bisect_left(self.base_t, pos["entry_t"]), bisect_right(self.base_t, st["sig"] - HOUR)
+        return a < b and math.isclose(max(d * r[col] for r in self.base[a:b]), d * st["ev"]["u2"]["price"])
 
     def ends_move(self, pos, st):
         """An ordinary reversal must end the held move, not a local retracement."""
@@ -941,13 +1010,22 @@ class Market:
         return a < b and math.isclose(max(d * r[col] for r in self.base[a:b]), d * st["ev"]["u2"]["price"])
 
     def chain(self, structs, entries, observations=None):
-        trades, pos, used = [], None, set()
+        """Core orders confirmed on >=12h levels, plus at most one partial hedge
+        against a smaller counter structure. A hedge never ends the core."""
+        trades, hedges, pos, hedge, used, paused = [], [], None, None, set(), None
+        twelve = self.levels[CORE]
 
         def wick(st):
             return st["side"], st["extreme"] // HOUR
 
+        def end_hedge(t, code, why):
+            nonlocal hedge
+            self.settle(hedge, t, code, why)
+            hedges.append(hedge)
+            hedge = None
+
         def close(t, code, why, st=None):
-            nonlocal pos
+            nonlocal pos, paused
             if st:
                 # A different level may have described the same reversal at the same instant.
                 key = wick(st)
@@ -955,27 +1033,46 @@ class Market:
                     del pos["inside"][key]
             self.settle(pos, t, code, why, st)
             trades.append(pos)
+            if code in ("price", "dif"):
+                # A stopped core is re-entered on the next confirmation, not abandoned.
+                paused = dict(M=pos["active"], d=pos["d"], id=pos["id"], form=pos["form"], z=pos["z"],
+                              phase=pos["phase"], until=t + 6 * pos["active"].span)
+            if hedge and t:
+                end_hedge(t, "core", "核心单离场，对冲同步平仓")
             pos = None
 
-        def enter(st, form, M, z=None, phase=None, *, fresh=False, follow_since=None):
-            nonlocal pos
+        def enter(st, form, M, z=None, phase=None, *, fresh=False, follow_since=None, again=None):
+            nonlocal pos, paused
             tf, px = self.fill(st["sig"])
-            if tf is not None:
-                pos = dict(id=f"{self.name}-{tf // MIN}", st=st, form=form, M=M, z=z, phase=phase,
-                           fresh=fresh, d=st["side"], signal=st["sig"], entry_t=tf,
-                           entry=px, stop=self.stop_level(st, tf), active=M, transfers=[], inside={},
-                           follow_since=follow_since)
-                if form == 2 and (phase or z):
-                    used.add((M.m, phase or z["t"]))
-                if "turn" in st:
-                    used.add((M.m, st["turn"], st["leg"]))
-                if "support" in st:
-                    pos["active"] = st["support"]["M"]
-                    pos["transfers"].append(dict(st["support"], t=tf))
-                elif follow_since is not None:
-                    self.relay(pos, tf)
-                j = M.at(tf)
-                pos["target"] = form == 2 and not pos["transfers"] and j >= 0 and M.seg[j] == -st["side"]
+            if tf is None:
+                return
+            pos = dict(id=f"{self.name}-{tf // MIN}", st=st, form=form, M=M, z=z, phase=phase,
+                       fresh=fresh, d=st["side"], signal=st["sig"], entry_t=tf,
+                       entry=px, stop=self.stop_level(st, tf), active=M, transfers=[], inside={},
+                       follow_since=follow_since, again=again, rolls=[], checked=tf)
+            paused = None
+            if form == 2 and (phase or z):
+                used.add((M.m, phase or z["t"]))
+            if "turn" in st:
+                used.add((M.m, st["turn"], st["leg"]))
+            if "support" in st:
+                pos["active"] = st["support"]["M"]
+                pos["transfers"].append(dict(st["support"], t=tf))
+            elif follow_since is not None:
+                self.relay(pos, tf)
+            j = M.at(tf)
+            pos["target"] = form == 2 and not pos["transfers"] and j >= 0 and M.seg[j] == -st["side"]
+
+        def open_hedge(st):
+            nonlocal hedge
+            tf, px = self.fill(st["sig"])
+            if tf is None or (st["ev"]["end"] and st["ev"]["end"] <= tf) or not (ok(st["ev"], tf) and ok(st["e2"], tf)):
+                return False
+            hedge = dict(id=f"{self.name}-H-{tf // MIN}", st=st, form=3, M=pos["active"], active=pos["active"],
+                         z=None, phase=None, fresh=False, parent=pos["id"], d=st["side"], signal=st["sig"],
+                         entry_t=tf, entry=px, stop=self.stop_level(st, tf), transfers=[], inside={},
+                         follow_since=None, again=None, rolls=[], target=False)
+            return True
 
         def observe(st, why):
             # Several durations can describe the same wick. Keep the first confirmed pair.
@@ -986,13 +1083,11 @@ class Market:
                 "turn": turn, "why": why,
             })
 
-        def check(t):
-            if pos is None:
-                return
+        def core_exit(t):
             out = []
-            hit = self.stop_time(pos["d"], pos["stop"], pos["entry_t"], t)
+            hit = self.close_beyond(twelve, pos["d"], pos["stop"], pos["checked"], t)
             if hit:
-                out.append((hit, "price", "收盘跌破结构低点" if pos["d"] > 0 else "收盘突破结构高点"))
+                out.append((hit, "price", "12h 收盘跌破结构低点" if pos["d"] > 0 else "12h 收盘突破结构高点"))
             test = pos["st"].get("test")
             inv = (test or pos["st"]["ev"])["invalid"]
             if inv and pos["signal"] < inv <= t:
@@ -1003,8 +1098,41 @@ class Market:
                     if M.seg[k] == pos["d"]:
                         out.append((M.close_t[k], "target", "主级别顺向有效穿轴"))
                         break
-            if out:
-                close(*min(out, key=lambda event: event[0]))
+            return min(out, key=lambda event: event[0], default=None)
+
+        def hedge_exit(t):
+            st, out = hedge["st"], []
+            hit = self.stop_time(hedge["d"], hedge["stop"], hedge["entry_t"], t)
+            if hit:
+                out.append((hit, "price", "收盘跌破结构低点" if hedge["d"] > 0 else "收盘突破结构高点"))
+            for key, why in (("ev", "单间 DIF 背离失效"), ("e2", "嵌套 DIF 背离失效")):
+                inv = st[key]["invalid"]
+                if inv and hedge["signal"] < inv <= t:
+                    out.append((inv, "dif", why))
+            end = st["ev"]["end"]
+            if end and hedge["entry_t"] < end <= t:
+                out.append((end, "target", f"{label(st['L'].m)} 单间 DIF 回轴"))
+            return min(out, key=lambda event: event[0], default=None)
+
+        def check(t):
+            core = core_exit(t) if pos else None
+            own = hedge_exit(t) if hedge else None
+            if own and (not core or own[0] < core[0]):
+                end_hedge(*own)
+            if core:
+                close(*core)
+            elif pos:
+                pos["checked"] = max(pos["checked"], t)
+
+        def roll(st):
+            """A same-direction structure at a further extreme re-confirms the core."""
+            tf = self.fill(st["sig"])[0]
+            level = tf and self.stop_level(st, tf)
+            if not tf or pos["d"] * (pos["stop"] - level) <= 0:
+                return False
+            pos["rolls"].append(dict(t=tf, st=st, stop=level, before=pos["stop"]))
+            pos["stop"] = level
+            return True
 
         def priority(st):
             su = entries.get(id(st))
@@ -1014,6 +1142,17 @@ class Market:
                 return (0, -su["M"].m, -st["L"].m, -st["K"].m)
             phase = pos and self.terminal(st, pos["active"])
             return (1 if phase else 2, -st["L"].m, -st["K"].m)
+
+        def reverse(st, why, M=None, phase=None, f=None, su=None):
+            since = pos["entry_t"]
+            action = "平空做多" if st["side"] > 0 else "平多做空"
+            close(st["sig"], "takeover" if su else "reverse", f"{why} · {action}", st)
+            if su:
+                enter(st, 1, su["M"], su["z"], follow_since=since)
+            elif f:
+                enter(st, 2, *f, follow_since=since)
+            else:
+                enter(st, 2, M, phase=phase, follow_since=since)
 
         end = self.base_t[-1] + HOUR
         timeline = {z["t"]: [] for m in self.mains for z in self.levels[m].zeros if START <= z["t"] <= end}
@@ -1040,21 +1179,25 @@ class Market:
                         enter(st, 2, M, fresh=True, follow_since=st["leg"])
                     elif st["side"] == pos["d"]:
                         observe(st, "已有同向仓位，不重复开仓")
-                    elif M not in (pos["M"], pos["active"]):
+                    elif M not in (pos["M"], pos["active"]) and not self.adequate(pos["active"], M):
                         observe(st, "复测不在原级别或当前管理级别内")
+                    elif (M not in (pos["M"], pos["active"]) and st["turn"] == "start"
+                          and pos["form"] != 1 and pos["st"].get("turn") != "start"):
+                        # A reaction ending only closes a core that is itself a reaction;
+                        # a core entered at a nested top or bottom needs an opposite one.
+                        up = pos["d"] > 0
+                        observe(st, f"核心单在两层{'底部' if up else '顶部'}入场，{label(M.m)} {'反弹' if up else '反抽'}结束"
+                                    f"不够反手，需反向两层{'顶部' if up else '底部'}")
                     elif st["test"]["first"]["at"] < pos["entry_t"]:
                         observe(st, "初测早于本单入场")
                     elif st["turn"] == "start" and st["last_outside"] <= pos["entry_t"]:
                         observe(st, "入场后未确认原方向离轴")
                     else:
-                        since = pos["entry_t"]
                         if st["turn"] == "start":
                             why = f"{label(M.m)} {'反弹' if pos['d'] > 0 else '反抽'}结束，阶段三启动"
                         else:
                             why = f"{label(st['L'].m)} 终结 {label(M.m)} · {label(st['support']['M'].m)} 归轴"
-                        action = "平空做多" if st["side"] > 0 else "平多做空"
-                        close(st["sig"], "reverse", f"{why} · {action}", st)
-                        enter(st, 2, M, follow_since=since)
+                        reverse(st, why, M)
                     continue
                 if "via" in st and (not pos or st["side"] == pos["d"] or st["via_first"] < pos["entry_t"]
                                     or not self.terminal(st, pos["active"])):
@@ -1063,6 +1206,9 @@ class Market:
                 if pos is None:
                     if su:
                         enter(st, 1, su["M"], su["z"])
+                    elif (paused and st["side"] == paused["d"] and st["sig"] <= paused["until"]
+                          and not st["ev"]["double"] and CHILD[0] <= paused["M"].m / st["L"].m <= CHILD[1]):
+                        enter(st, paused["form"], paused["M"], paused["z"], paused["phase"], again=paused["id"])
                     elif f := self.fresh(st, used, observations):
                         enter(st, 2, *f, fresh=True)
                     continue
@@ -1072,45 +1218,68 @@ class Market:
                     if larger:
                         pos["active"] = su["M"]
                         pos["transfers"].append(dict(su, t=t, st=st))
+                    elif CHILD[0] <= active.m / st["L"].m <= CHILD[1] and not st["ev"]["double"] and roll(st):
+                        observe(st, f"同向确认，止损移到新极值 {pos['stop']:g}")
                     else:
                         observe(st, "已有同向仓位，不重复开仓")
                     continue
+                lv = st.get("via", st["L"])
                 phase = self.terminal(st, active)
-                # In stage three any direct child can end the move, even if the
-                # preceding trade used a larger child for its own entry.
-                if not larger and not phase:
-                    if not CHILD[0] <= active.m / st["L"].m <= CHILD[1]:
-                        observe(st, f"单间不属于 {label(active.m)} 的第一代")
-                        continue
-                    if st["ev"]["double"] or st["L"].m < pos["st"]["L"].m / 2:
-                        observe(st, "外层仅为近双顶底" if st["ev"]["double"] else "未到阶段三，单间不足进场单间的一半")
-                        continue
-                    if not self.ends_move(pos, st):
-                        observe(st, "未确认原仓走势在此终结")
-                        continue
-                since = pos["entry_t"]
-                action = "平空做多" if st["side"] > 0 else "平多做空"
-                why = "上级反向归轴" if larger else f"{label(active.m)} {'上涨' if pos['d'] > 0 else '下跌'}终结"
+                upper = None
+                if not phase:
+                    # Ending the stage three of a larger main is always enough for this core.
+                    for m in reversed(self.mains):
+                        if m > active.m and (p := self.terminal(st, self.levels[m])) and self.at_extreme(pos, st):
+                            upper = (self.levels[m], p)
+                            break
+                why, hedgeable = None, True
+                if not larger and not upper:
+                    # Ending a stage three may use any direct child; otherwise a core
+                    # needs at least its 次3 (4D needs a 12h bottom).
+                    if active.m / lv.m > (CHILD[1] if phase else REVERSE):
+                        why = self.too_small(active, lv)
+                    elif st.get("forming") and not phase:
+                        why = f"{label(st['L'].m)} 背离尚在形成，未终结不小于 {label(active.m)} 的阶段三，不反转核心单"
+                    elif not phase:
+                        # In stage three any direct child can end the move, even if the
+                        # preceding trade used a larger child for its own entry.
+                        if st["ev"]["double"] or st["L"].m < pos["st"]["L"].m / 2:
+                            why = "外层仅为近双顶底" if st["ev"]["double"] else "未到阶段三，单间不足进场单间的一半"
+                        elif not self.ends_move(pos, st):
+                            why = "未确认原仓走势在此终结"
+                if why:
+                    if (hedgeable and hedge is None and "via" not in st and not st.get("retest") and not st["ev"]["double"]
+                            and st["ev"]["u1"]["start"] >= pos["entry_t"] and open_hedge(st)):
+                        why += "，开对冲单"
+                    observe(st, why)
+                    continue
+                if larger:
+                    reverse(st, "上级反向归轴", su=su)
+                    continue
+                if upper:
+                    reverse(st, f"{label(lv.m)} 终结 {label(upper[0].m)} 阶段三", *upper)
+                    continue
+                why = f"{label(active.m)} {'上涨' if pos['d'] > 0 else '下跌'}终结"
                 if "via" in st:
                     why = f"{label(st['via'].m)} 内两层终结 {label(active.m)}"
-                close(st["sig"], "takeover" if larger else "reverse", f"{why} · {action}", st)
-                if larger:
-                    enter(st, 1, su["M"], su["z"], follow_since=since)
-                elif phase:
-                    enter(st, 2, active, phase=phase, follow_since=since)
+                if phase:
+                    reverse(st, why, active, phase)
+                    continue
+                f = self.fresh(st, used)
+                if f and f[0].m >= active.m:
+                    reverse(st, why, f=f)
                 else:
-                    f = self.fresh(st, used)
-                    if f and f[0].m >= active.m:
-                        enter(st, 2, *f, follow_since=since)
-                    else:
-                        m = next(m for m in self.mains if m >= active.m and CHILD[0] <= m / st["L"].m <= CHILD[1])
-                        enter(st, 2, self.levels[m], follow_since=since)
+                    m = next(m for m in self.mains if m >= active.m and CHILD[0] <= m / st["L"].m <= CHILD[1])
+                    reverse(st, why, self.levels[m])
         check(end)
         if pos:
             close(None, "open", "持仓中 · 尚未触发")
+        if hedge:
+            end_hedge(None, "open", "对冲持仓中 · 尚未触发")
         for t in trades:
             if t["st"].get("turn") == "start":
                 t["hidden"] = self.hidden_reaction(t["st"], t["exit_signal"] or end)
+        self.hedges = hedges
         return trades
 
     def run(self, structs, observations=None):
@@ -1128,6 +1297,7 @@ class Market:
                 entries[id(st)] = su
         candidates = [st for st in structs if st["sig"] >= START]
         candidates += [via for st in structs for via in self.transmissions(st) if via["sig"] >= START]
+        candidates += [st for st in self.forming_catalog() + self.retest_catalog() if st["sig"] >= START]
         candidates.extend(st for st in self.stage_signals() if st["sig"] >= START)
         trades = self.chain(candidates, entries, observations)
         return trades, sorted((su for su in skipped if su["z"]["t"] >= START), key=lambda s: s["z"]["t"])
@@ -1259,7 +1429,7 @@ def frame(mk, M, st, focus, *, extra=None, role="次级", entry=False, main_role
 def entry_frame(mk, t):
     if t["form"] == 3:
         return frame(mk, t["M"], t["st"], t["entry_t"], extra=mk.levels[60], role="执行", entry=True,
-                     main_role="终结级别", zero=t["z"])
+                     main_role="核心级别")
     if "via" in t["st"]:
         return frame(mk, t["M"], t["st"], t["entry_t"], extra=t["st"]["via"], role="第一代",
                      entry=True, main_role="终结级别")
@@ -1294,17 +1464,32 @@ def card(mk, t, following=None):
     up = t["d"] > 0
     main, outer, inner = label(M.m), label(st["L"].m), label(st["K"].m)
     turn = st.get("turn")
-    exit_rule = "反向两层或上级形态一确认"
-    invalid = "小时收盘跌破结构低点" if up else "小时收盘突破结构高点"
-    short = t["form"] == 3
-    if short:
-        form = "形态三 · " + ("反抽结束短多" if up else "反弹结束短空")
-        trigger = "水下归轴后再跌走底" if up else "水上归轴后再涨走顶"
-        div, double = ("底背离", "近双底") if up else ("顶背离", "近双顶")
-        entry_rule = (f"{main} {trigger} · {outer} {st['outer']} 圈{double if st['ev']['double'] else div}，"
-                      f"末圈内 {inner} {st['inner']} 圈{double if st['e2']['double'] else div}")
-        exit_rule = f"{outer} 单间 DIF 回轴即平仓，不反手"
-        invalid += "，或任一层 DIF 失效"
+    hedge = t["form"] == 3
+    act = t["active"]
+    need = label(min((m for m in mk.levels if m < act.m and act.m / m <= REVERSE), default=act.m))
+    div, double = ("底背离", "近双底") if up else ("顶背离", "近双顶")
+    flip = "平多做空" if up else "平空做多"
+    exit_rule = (f"{label(act.m)} 的反向两层结构（单间至少 {need}，即次3）或上级反向形态一，{flip}；"
+                 f"更小级别的反向结构只开对冲单，核心单不动")
+    invalid = f"12h 收盘{'跌破结构低点' if up else '突破结构高点'} {t['stop']:g}"
+
+    def layers():
+        ev, e2 = st["ev"], st["e2"]
+        if st.get("forming"):
+            ratio = round(100 * ev["u2"]["power"] / ev["u1"]["power"])
+            first = f"{outer} U2 尚未走完：价格越过 U1、DIF 只有 U1 的 {ratio}%（大级别幸运点）"
+        elif st.get("retest"):
+            first = f"{outer} 同圈复测 {ev['u1']['price']:g} → {ev['u2']['price']:g}，柱峰缩小"
+        else:
+            first = f"{outer} {double if ev['double'] else div}"
+        return f"{first}，U2 内 {inner} 两圈{double if e2['double'] else div}（小级别理性点）"
+
+    if hedge:
+        core = label(act.m)
+        form = "对冲单 · " + ("短多" if up else "短空")
+        entry_rule = f"核心单 {ticket(t['parent'])} 持仓中，{outer} 不足以反转 {core}（至少 {need}） · {layers()}"
+        exit_rule = f"{outer} 单间 DIF 回轴即平；核心单离场时同步平仓；不反手、不改核心单"
+        invalid = f"小时收盘{'跌破结构低点' if up else '突破结构高点'} {t['stop']:g}，或任一层 DIF 失效"
     elif turn:
         mid = label(st["B"].m)
         reaction = "反弹" if up else "反抽"
@@ -1312,7 +1497,6 @@ def card(mk, t, following=None):
         if turn == "start":
             form = "形态二 · 阶段三启动"
             trigger = f"{main} {'反抽' if up else '反弹'}结束 · {label(st['reaction'].m)} {reaction} · {outer} 轻穿"
-            exit_rule = f"{outer} 终结 {main} 且上级归轴，或出现反向结构"
         else:
             form = "形态二 · 第一代终结"
             context = "隐形再抽" if st["hidden"] else f"{main} 再离轴"
@@ -1333,16 +1517,15 @@ def card(mk, t, following=None):
         else:
             form = "形态二 · 走势终结反手"
             trigger = f"{main} " + ("下跌终结，平空做多" if up else "上涨终结，平多做空")
-        div, double = ("底背离", "近双底") if up else ("顶背离", "近双顶")
-        entry_rule = (f"{trigger} · {outer} {double if st['ev']['double'] else div}，"
-                      f"U2 内 {inner} {double if st['e2']['double'] else div}")
+        entry_rule = f"{trigger} · {layers()}"
         invalid += "，或单间 DIF 失效"
-        if t["form"] == 2 and t["follow_since"] is not None:
-            exit_rule = f"{main} {'反弹' if up else '反抽'}衰竭，或出现反向结构"
-    if not short:
-        exit_rule += "，平多做空" if up else "，平空做多"
+    if t.get("again"):
+        form += " · 止损后重新入场"
+        entry_rule = f"原单 {ticket(t['again'])} 止损后，同向结构再次确认 · " + entry_rule
     if t["target"]:
-        exit_rule += "；未接管时顺向有效穿轴则平仓"
+        exit_rule += "；未接管时主级别顺向有效穿轴则平仓"
+    if not hedge:
+        invalid += f"；止损后 6 根 {label(act.m)} K 线内出现同向结构则重新入场"
     end = t["exit_t"] or mk.base_t[-1] + HOUR
     if t.get("exit_st"):
         if (not following or following["st"] is not t["exit_st"] or following["entry_t"] != end
@@ -1352,25 +1535,35 @@ def card(mk, t, following=None):
         result = entry_frame(mk, following)
     else:
         execution = mk.levels[60] if t["exit_kind"] == "price" else None
-        result = frame(mk, t["active"], st, end, extra=execution, role="执行", main_role="大方向" if short else None)
+        result = frame(mk, act, st, end, extra=execution, role="执行", main_role="核心级别" if hedge else None)
+    if t["exit_t"]:
+        exit_line = f"{utc(t['exit_t'])} 开盘 {t['exit']:g} · {t['why']}"
+    elif t["exit_kind"] == "pending":
+        exit_line = f"{utc(t['exit_signal'])} 已触发，等待下一开盘 · 最新收盘 {t['mark']:g}"
+    else:
+        exit_line = f"持仓中 · 最新收盘 {t['mark']:g}"
     out = {
         "id": t["id"], "market": mk.name, "kind": t["form"], "side": "多" if up else "空",
-        "path": path(M, st), "main": main, "form": form, "management": label(t["active"].m),
-        "phase": "counter" if short else "via" if "via" in st else "pure" if t["phase"] else turn, "extreme": st["extreme"] // MIN,
-        "start": (st["test"]["first"]["at"] if turn else st["ev"]["u2"]["start"]) // MIN,
+        "path": path(M, st), "main": main, "form": form, "management": label(act.m),
+        "phase": "hedge" if hedge else "via" if "via" in st else "pure" if t["phase"] else turn,
+        "extreme": st["extreme"] // MIN, "retest": bool(st.get("retest")),
+        "start": (st["test"]["first"]["at"] if turn else st["ev"]["u1" if st.get("retest") else "u2"]["start"]) // MIN,
         "entry_rule": entry_rule, "exit_rule": exit_rule, "invalid_rule": invalid,
+        "entry_line": f"{utc(t['entry_t'])} 开盘 {t['entry']:g} · 信号确认 {utc(t['signal'])}",
+        "exit_line": exit_line,
         "slow": slow_position(M, t["signal"]), "return_t": t["z"]["t"] // MIN if t["z"] else None,
         "entry_t": t["entry_t"] // MIN, "exit_t": end // MIN if t["exit_t"] else None,
         "mark_t": None if t["exit_t"] else end // MIN, "mark": t.get("mark"),
         "signal": t["signal"] // MIN, "exit_signal": t["exit_signal"] // MIN if t["exit_signal"] else None,
         "entry": t["entry"], "exit": t["exit"], "exit_kind": t["exit_kind"],
         "stop": t["stop"], "pct": t["pct"], "reason": t["why"], "open": t["exit_t"] is None,
-        "inside": list(t["inside"].values()),
+        "inside": list(t["inside"].values()), "again_id": t.get("again"),
+        "rolls": [{"t": r["t"] // MIN, "stop": r["stop"], "before": r["before"],
+                   "path": f"{label(r['st']['L'].m)} → {label(r['st']['K'].m)}"} for r in t.get("rolls", ())],
         **entry_frame(mk, t), "exit_stack": result["stack"], "exit_price": result["price"], "transfers": [],
     }
-    if short:
-        out.update(parent_id=t["parent"], management=outer, outer=st["outer"], inner=st["inner"],
-                   phase_t=t["phase"] // MIN)
+    if hedge:
+        out["parent_id"] = t["parent"]
     if t.get("exit_st"):
         out["exit_path"] = path(following["M"], following["st"])
         out["reverse_id"] = following["id"]
@@ -1463,23 +1656,25 @@ def main():
         structs = mk.catalog()
         observations = []
         trades, skipped = mk.run(structs, observations)
-        counters = mk.counters(structs, trades, observations)
+        hedges = mk.hedges
         for i, t in enumerate(trades):
             cards.append(card(mk, t, trades[i + 1] if i + 1 < len(trades) else None))
-        cards.extend(card(mk, t) for t in counters)
+        cards.extend(card(mk, t) for t in hedges)
         blocked += [skip_card(mk, su) for su in skipped]
         returns[mk.name] = {k: realized_returns(t for t in trades if not k or t["form"] == k) for k in (0, 1, 2)}
-        returns[mk.name][3] = realized_returns(counters)
+        returns[mk.name][3] = realized_returns(hedges)
         if probe := inspect_cycles(mk, structs, 1080, 90, 30):
             probes[mk.name] = probe
-        filled = {p["id"] for p in trades + counters}
+        filled = {p["id"] for p in trades + hedges}
         for kind, M, st, why in observations:
             tf, _ = mk.fill(st["sig"])
             if tf is None:
                 continue
-            key = f"{mk.name}-{'S-' if kind == 3 else ''}{tf // MIN}"
+            key = f"{mk.name}-{tf // MIN}"
             if key not in filled and key not in probes:
                 probes[key] = inspect_slow(mk, kind, M, st, why)
+    # One timeline across markets; a hedge sorts after the core it protects.
+    cards.sort(key=lambda c: (c["entry_t"], c["kind"] == 3, c["market"]))
     meta = {"generated": utc(NOW), "start": utc(START), "returns": returns, "probes": probes}
     html = TEMPLATE.replace("__DATA__", json.dumps({"cards": cards, "blocked": blocked, "meta": meta}, ensure_ascii=False, separators=(",", ":")))
     OUT.parent.mkdir(parents=True, exist_ok=True)
@@ -1494,7 +1689,7 @@ def main():
         rates = returns[mkt][kind]
         realized = (f"简单收益率 {rates['simple']:+.2f}%，滚仓收益率 {rates['compound']:+.2f}%"
                     if done else "暂无已平收益")
-        print(f"{mkt} {'短线' if kind else '主账'}: {len(cs)} 单，平仓 {len(done)}，胜 {sum(c['pct'] > 0 for c in done)}，"
+        print(f"{mkt} {'对冲' if kind else '核心'}: {len(cs)} 单，平仓 {len(done)}，胜 {sum(c['pct'] > 0 for c in done)}，"
               f"{realized}，浮动 {sum(c['pct'] for c in cs if c['open']):+.2f}%")
     for b in blocked:
         print("未进场", b["market"], b["side"], b["path"], b["signal"], b["why"])

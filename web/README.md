@@ -69,13 +69,13 @@ npm run dev
 
 ### 动能交割单与四图复盘
 
-在仓库根目录运行 `python -B -X utf8 scripts\dynamic_review.py` 刷新[交割单](../output/momentum/review.html)。启动开发服务后打开[动能复盘](http://127.0.0.1:5173/momentum-review.html)。列表常显单笔收益，底部按当前筛选分品种显示已平简单收益率与全额滚仓收益率，浮动另列。勾选「成交数据」再看时间与价格。单号由品种和实际开盘成交的 UTC 分钟时间戳组成，反手单可直接跳转。
+在仓库根目录运行 `python -B -X utf8 scripts\dynamic_review.py` 刷新[交割单](../output/momentum/review.html)。启动开发服务后打开[动能复盘](http://127.0.0.1:5173/momentum-review.html)。列表按入场时间排序，显示单号、UTC 入场与离场时间和单笔收益；详情首两行写明入场、离场的时间、价格与原因。底部按当前筛选分品种显示已平简单收益率与全额滚仓收益率，浮动另列。勾选「成交数据」再看统计。单号由品种和实际开盘成交的 UTC 分钟时间戳组成，旁边写出对应时间；反手单、止损后重新入场的原单和对冲单可直接跳转。
 
-[形态三独立账](http://127.0.0.1:5173/momentum-review.html?book=3)做反抽或反弹结束后的短线，不与主账合并滚仓。无已平仓时显示「—」。[NQ 18h → 90m → 30m](http://127.0.0.1:5173/momentum-review.html?probe=NQ) 等观察不算成交。橙线标慢线归带，紫线标快线再起，所选时刻在四格共享。
+[对冲单](http://127.0.0.1:5173/momentum-review.html?book=3)是核心单持仓时，小级别反向两层结构不足以反转核心级别而开的部分仓位短单，单独记账，不与核心单合并滚仓。无已平仓时显示「—」。[NQ 18h → 90m → 30m](http://127.0.0.1:5173/momentum-review.html?probe=NQ) 等观察不算成交。橙线标慢线归带，紫线标快线再起，所选时刻在四格共享。
 
-点「嵌套定位」或「分立复测」看结构极值，点「入场」「离场」看实际成交。选中阶段后点「四图定位」，例如 [32h 阶段三的隐形再抽](http://127.0.0.1:5173/momentum-review.html?trade=BTC-29050560&at=hidden&split=1)。四格读取报告内的历史 K 线，不接实时行情、不改写常用布局；标线贯穿价格和 MACD，拖动后用「重新校准」还原。阶段三可对照 18h 反抽与 6D 归轴，二者不算额外的嵌套层。
+点「嵌套定位」或「分立复测」看结构极值，点「入场」「离场」看实际成交。选中阶段后点「四图定位」，例如 [32h 阶段三的隐形再抽](http://127.0.0.1:5173/momentum-review.html?trade=BTC-29050560&at=hidden&split=1)，或 [4D 下跌终结的 18h 同圈复测](http://127.0.0.1:5173/momentum-review.html?trade=BTC-29710800&at=structure&split=1)。四格读取报告内的历史 K 线，不接实时行情、不改写常用布局；标线贯穿价格和 MACD，拖动后用「重新校准」还原。阶段三可对照 18h 反抽与 6D 归轴，二者不算额外的嵌套层。
 
-[NQ 动能回测](../docs/momentum/README.md)用 Yahoo 小时线成交，BARS 和 Yahoo 分开提供 15m、30m、45m、90m 的结构证据。图下可展开[持仓期间未另开仓的信号](http://127.0.0.1:5173/momentum-review.html?trade=NQ-29582280&at=entry)，区分同向不加仓与级别不符。查看[第一代传递](http://127.0.0.1:5173/momentum-review.html?trade=NQ-29857620&at=structure&split=1)时，紫线为第一代再离轴，黄线为单间 U2 起点。
+[NQ 动能回测](../docs/momentum/README.md)用 Yahoo 小时线成交，BARS 和 Yahoo 分开提供 15m、30m、45m、90m 的结构证据。图下可展开[持仓期间未另开仓的信号](http://127.0.0.1:5173/momentum-review.html?trade=NQ-29582280&at=entry)，区分同向不加仓、止损上移、开对冲单与级别不符。经第一代传递的单子在「嵌套定位」中用紫线标第一代再离轴，黄线为单间 U2 起点。
 
 ### 更新 NQ 数据
 
