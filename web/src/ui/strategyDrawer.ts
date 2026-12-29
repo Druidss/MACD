@@ -135,6 +135,9 @@ export function mountStrategyDrawer(
     } else if (ticker === 'NQ1!' || ticker === 'NQ=F') {
       detail = `NQ1! ${tf} · ${tf.endsWith('s') ? '本地秒线档案' : 'Yahoo 延迟行情'}`;
       status = 'delayed';
+    } else if (ticker === 'ES1!' || ticker === 'ES=F') {
+      detail = `ES1! ${tf} · Yahoo 延迟行情`;
+      status = 'delayed';
     }
     pill.title = detail;
     pill.innerHTML = `<span class="tv-status-dot ${status === 'delayed' || status === 'offline' ? 'delayed' : ''}"></span><span>${escapeHtml(detail)}</span>`;
@@ -550,6 +553,12 @@ export function mountStrategyDrawer(
       if (!data?.bars) return '';
       return `<div class="tv-info-line">${timeframeLabel(tf)}: ${data.bars.toLocaleString()} 根 (${escapeHtml(data.startUtc.slice(0, 10))} ~ ${escapeHtml(data.endUtc.slice(0, 10))})</div>`;
     }).join('');
+    const es = manifest?.es?.timeframes;
+    const esCoverage = ['1D', '60', '15', '5'].map((tf) => {
+      const data = es?.[tf];
+      if (!data?.bars) return '';
+      return `<div class="tv-info-line">${timeframeLabel(tf)}: ${data.bars.toLocaleString()} 根 (${escapeHtml(data.startUtc.slice(0, 10))} ~ ${escapeHtml(data.endUtc.slice(0, 10))})</div>`;
+    }).join('');
 
     return `
       <div class="tv-sync-line" role="status"><span data-sync-text>${escapeHtml(syncText)}</span>
@@ -593,6 +602,17 @@ export function mountStrategyDrawer(
             <button class="tv-btn-secondary" data-era="nq-1h">切到 CME:NQ1! 1H</button>
             ${nq?.['1']?.bars ? '<button class="tv-btn-secondary" data-era="nq-1m">切到 CME:NQ1! 1m</button>' : ''}
             <button class="tv-btn-secondary" data-era="btc-1h">切回 BTC:BTCUSDT 1H</button>
+          </div>
+        </div>
+        <div class="tv-info-card">
+          <h4>ES1! 标普期货数据源说明 (CME ES=F)</h4>
+          ${esCoverage || '<div class="tv-info-line">暂无 ES 数据清单，运行 python scripts\\fetch_btc_history.py --es-only</div>'}
+          <div class="tv-info-line">其余周期由更短的 K 线合成。Yahoo 只提供最近 60 天的 5 分钟线和 730 天的 1 小时线，更早的分钟线需另行导入。</div>
+          <div class="tv-info-line" style="color:#f59e0b;margin-top:4px;">ES 为延迟历史档案，不含 CME 实时行情。</div>
+          <div class="tv-era-buttons">
+            <button class="tv-btn-secondary" data-era="es-1d">切到 CME:ES1! 日线</button>
+            <button class="tv-btn-secondary" data-era="es-60">切到 CME:ES1! 1H</button>
+            <button class="tv-btn-secondary" data-era="es-5">切到 CME:ES1! 5m</button>
           </div>
         </div>
         <div class="tv-info-card">
@@ -761,6 +781,12 @@ export function mountStrategyDrawer(
             workspace.active.setSymbol('CME:NQ1!');
             workspace.active.setTimeframe(tf);
             workspace.toast(`已切换到 CME:NQ1! ${timeframeLabel(tf)}`, 'info');
+          } else if (era === 'es-1d') jumpToEra('CME:ES1!', '1D', '2026-01-01T00:00:00Z', new Date().toISOString(), 'CME ES1! 日线');
+          else if (era === 'es-60' || era === 'es-5') {
+            const tf = era === 'es-5' ? '5' : '60';
+            workspace.active.setSymbol('CME:ES1!');
+            workspace.active.setTimeframe(tf);
+            workspace.toast(`已切换到 CME:ES1! ${timeframeLabel(tf)}`, 'info');
           } else if (era?.startsWith('xau-')) {
             workspace.active.setSymbol('SPOT:XAUUSD');
             workspace.active.setTimeframe(era.slice(4));

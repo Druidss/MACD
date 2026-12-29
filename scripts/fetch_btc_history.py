@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 BTC_DIR = DATA_DIR / "btc"
 NQ_DIR = DATA_DIR / "nq"
+ES_DIR = DATA_DIR / "es"
 LOCAL_NQ_DIR = ROOT / "web" / "nq-local"
 MANIFEST = DATA_DIR / "manifest.json"
 
@@ -52,6 +53,16 @@ NQ_ARCHIVES = (
 )
 # Early-close hourly sessions can start on the half hour.
 NQ_ALIGNMENT = {"1m": 60, "2m": 120, "5m": 300, "15m": 900, "1h": 1800}
+
+# ES uses the same Yahoo grid. Yahoo serves 5m only for the last 60 days and 1h for the last 730 days.
+ES_ARCHIVES = (
+    ("1D", "1d", None, "ES_1D.json"),
+    ("60", "1h", 730, "ES_1H.json.gz"),
+    ("15", "15m", 60, "ES_15m.json.gz"),
+    ("5", "5m", 60, "ES_5m.json.gz"),
+)
+ES_DEFAULT_SINCE = "2026-01-01"
+YAHOO_FUTURES = ("NQ=F", "ES=F")
 
 BINANCE_BASE = "https://data-api.binance.vision/api/v3/klines"
 BLOCKCHAIN_URL = "https://api.blockchain.info/charts/market-price?timespan=all&format=json&sampled=false"
@@ -190,7 +201,7 @@ def fetch_yahoo_ohlcv(symbol: str, interval: str, period1: int, period2: int) ->
         raise RuntimeError(f"Yahoo {symbol} {interval} returned no result: {payload.get('chart', {}).get('error')}")
     r0 = result[0]
     meta = r0.get("meta", {})
-    if symbol == "NQ=F" and (meta.get("symbol") != symbol or meta.get("dataGranularity") != interval):
+    if symbol in YAHOO_FUTURES and (meta.get("symbol") != symbol or meta.get("dataGranularity") != interval):
         raise ValueError(f"Expected Yahoo {symbol} {interval}, got {meta.get('symbol')} {meta.get('dataGranularity')}")
     timestamps = r0.get("timestamp") or []
     quote = (r0.get("indicators", {}).get("quote") or [{}])[0]
@@ -205,7 +216,7 @@ def fetch_yahoo_ohlcv(symbol: str, interval: str, period1: int, period2: int) ->
         # Yahoo also appends a latest-price snapshot, even on some historical pages.
         if not period1 <= ts < period2:
             continue
-        if symbol == "NQ=F" and interval in NQ_ALIGNMENT and ts % NQ_ALIGNMENT[interval]:
+        if symbol in YAHOO_FUTURES and interval in NQ_ALIGNMENT and ts % NQ_ALIGNMENT[interval]:
             continue
         o = opens[i] if i < len(opens) else None
         h = highs[i] if i < len(highs) else None
@@ -253,7 +264,8 @@ def write_dataset(path: Path, bars: list[list[float]], gzipped: bool) -> int:
     return write_archive_bytes(path, gzip.compress(raw, compresslevel=9, mtime=0) if gzipped else raw)
 
 
-def fetch_nq_series(interval: str, days: int | None, now_sec: int, since: int | None = None) -> list[list[float]]:
+def fetch_nq_series(interval: str, days: int | None, now_sec: int, since: int | None = None,
+                    symbol: str = "NQ=F") -> list[list[float]]:
     earliest = 946684800 if days is None else now_sec - days * 86400 + 120
     cursor = earliest if days is None else (earliest // 3600 + 1) * 3600
     if since is not None:
@@ -263,11 +275,11 @@ def fetch_nq_series(interval: str, days: int | None, now_sec: int, since: int | 
         end = min(cursor + 7 * 86400 - 60, now_sec) if interval == "1m" else now_sec
         # Yahoo can zero the first volume of a page. Request a leading observation where possible.
         start = max(earliest, cursor - NQ_ALIGNMENT.get(interval, 0))
-        page = fetch_yahoo_ohlcv("NQ=F", interval, start, end)
+        page = fetch_yahoo_ohlcv(symbol, interval, start, end)
         rows.extend(row for row in page if row[0] >= cursor * 1000)
         cursor = end
     if not rows:
-        raise RuntimeError(f"No NQ=F {interval} candles returned; not replacing the archive")
+        raise RuntimeError(f"No {symbol} {interval} candles returned; not replacing the archive")
     return rows
 
 
@@ -338,11 +350,44 @@ def update_nq(manifest: dict[str, Any], now_sec: int) -> None:
     write_archive_bytes(MANIFEST, (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
+def update_es(manifest: dict[str, Any], now_sec: int, since_sec: int) -> None:
+    """Refresh the Yahoo ES=F archives, keeping earlier rolling-window observations."""
+    since_ms = since_sec * 1000
+    frames = {}
+    for tf, interval, days, filename in ES_ARCHIVES:
+        print(f"Fetching ES=F {interval}...", flush=True)
+        fresh = fetch_nq_series(interval, days, now_sec, since_sec, symbol="ES=F")
+        path = ES_DIR / filename
+        if path.exists():
+            raw = path.read_bytes()
+            previous = json.loads(gzip.decompress(raw) if path.suffix == ".gz" else raw)
+            if interval in NQ_ALIGNMENT:
+                previous = [r for r in previous if r[0] % (NQ_ALIGNMENT[interval] * 1000) == 0]
+            # Yahoo can zero the first volume of a page; keep the earlier observation when prices match.
+            if fresh[0][5] == 0:
+                fresh[0] = next((r for r in previous if r[:5] == fresh[0][:5]), fresh[0])
+            fresh = deduplicate_sort(previous + fresh)
+        bars = [r for r in fresh if r[0] >= since_ms]
+        frames[tf] = write_archive(path, bars)
+        print(f"  ES {tf}: {len(bars):,} bars ({frames[tf]['startUtc']} .. {frames[tf]['endUtc']})")
+    manifest["es"] = {
+        "symbol": "ES1!",
+        "note": "CME E-mini S&P 500 Futures. Yahoo Finance ES=F delayed archives from "
+                f"{iso_utc(since_ms)[:10]}; Yahoo serves 5m for the last 60 days and 1h for the last 730 days only. Not a live CME feed.",
+        "timeframes": frames,
+    }
+    manifest["updatedAt"] = iso_utc(int(time.time() * 1000))
+    write_archive_bytes(MANIFEST, (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Refresh the BTC / NQ chart archives.")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--nq-only", action="store_true", help="Refresh only the Yahoo NQ archives.")
+    group.add_argument("--es-only", action="store_true", help="Refresh only the Yahoo ES archives.")
     group.add_argument("--nq-1s-csv", type=Path, help="Import an authorized NQ 1s OHLCV CSV locally, without downloading.")
+    parser.add_argument("--es-since", default=ES_DEFAULT_SINCE, metavar="YYYY-MM-DD",
+                        help="First UTC day kept in the ES archives (default: %(default)s).")
     args = parser.parse_args()
     if args.nq_1s_csv:
         # Vite copies data/ into public builds. Keep licensed imports and their metadata separate.
@@ -352,6 +397,11 @@ def main() -> None:
         return
     if args.nq_only:
         update_nq(json.loads(MANIFEST.read_text(encoding="utf-8")), int(time.time()))
+        return
+    if args.es_only:
+        since = dt.datetime.fromisoformat(args.es_since).replace(tzinfo=dt.timezone.utc)
+        ES_DIR.mkdir(parents=True, exist_ok=True)
+        update_es(json.loads(MANIFEST.read_text(encoding="utf-8")), int(time.time()), int(since.timestamp()))
         return
 
     BTC_DIR.mkdir(parents=True, exist_ok=True)
@@ -424,6 +474,8 @@ def main() -> None:
         previous = json.loads(MANIFEST.read_text(encoding="utf-8"))
         if "xau" in previous:
             manifest["xau"] = previous["xau"]
+        if "es" in previous:
+            manifest["es"] = previous["es"]
     update_nq(manifest, int(time.time()))
     print("Done! Summary:")
     print(f"  BTC 1D: {len(btc_full_1d):,} bars ({sz_btc_1d/1024:.1f} KB)")

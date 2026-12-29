@@ -251,3 +251,44 @@ test('panning skips duplicate readouts but preserves price, live bar, indicator 
   move(indicator);
   assert.deepEqual(received, [start, vertical, tick, indicator, leave, indicator]);
 });
+
+test('ES reads its own archive and builds intervals on the CME session grid', async (t) => {
+  const start = Date.UTC(2024, 0, 8, 14);
+  const rows = Array.from({ length: 12 }, (_, i) => [start + i * 300_000, i + 2, i + 6, i, i + 4, 2]);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === './manifest.json') return Response.json({ nq: { timeframes: {} }, es: { timeframes: { 5: { file: 'es/5.json', gzip: false, bars: rows.length } } } });
+    assert.equal(url, './es/5.json');
+    return Response.json(rows);
+  });
+  const mod = await import(`../src/providers/fullHistoryProvider.ts?${encodeURIComponent(t.name)}`);
+  const provider = new mod.FullHistoryProvider();
+  const quarter = await provider.getBars('ES1!', '15', {});
+  assert.deepEqual(quarter.map(({ time, high, low, volume }) => [time - start, high, low, volume]),
+    [[0, 8, 0, 6], [900_000, 11, 3, 6], [1_800_000, 14, 6, 6], [2_700_000, 17, 9, 6]]);
+  assert.equal((await provider.getSymbolInfo('ES=F')).timeframes.finest, '5');
+  assert.ok((await provider.listSymbols()).some(({ ticker }) => ticker === 'ES1!'));
+  await assert.rejects(provider.getBars('ES1!', '1', { limit: 1 }), DataUnavailableError);
+});
+
+test('archives page backward in contiguous chunks until the oldest bar', async (t) => {
+  const start = Date.UTC(2024, 0, 8, 14);
+  const rows = Array.from({ length: 2500 }, (_, i) => [start + i * 300_000, i + 2, i + 6, i, i + 4, 2]);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === './manifest.json') return Response.json({ nq: { timeframes: {} }, es: { timeframes: { 5: { file: 'es/5.json', gzip: false, bars: rows.length } } } });
+    return Response.json(rows);
+  });
+  const mod = await import(`../src/providers/fullHistoryProvider.ts?${encodeURIComponent(t.name)}`);
+  const provider = new mod.FullHistoryProvider();
+  const times = [];
+  let to = rows.at(-1)[0];
+  for (let page = 0; page < 10; page++) {
+    const chunk = await provider.getBars('ES1!', '5', { to, limit: 1000 });
+    if (!chunk.length) break;
+    times.unshift(...chunk.map(bar => bar.time));
+    to = chunk[0].time - 1;
+  }
+  const all = await provider.getBars('ES1!', '5', {});
+  assert.ok(all.length > 1000 && all.length < rows.length);
+  assert.deepEqual(times, all.map(bar => bar.time));
+  assert.deepEqual(await provider.getBars('ES1!', '5', { to, limit: 1000 }), []);
+});

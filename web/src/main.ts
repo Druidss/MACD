@@ -72,7 +72,7 @@ function chartBackend(): 'auto' | 'canvas2d' {
 const params = new URLSearchParams(location.search);
 const practice = params.get('replay') === '5';
 const markets: Record<string, string> = {
-  'NQ1!': 'CME:NQ1!', XAUUSD: 'SPOT:XAUUSD', ETHUSDT: 'BINANCE:ETHUSDT',
+  'NQ1!': 'CME:NQ1!', 'ES1!': 'CME:ES1!', XAUUSD: 'SPOT:XAUUSD', ETHUSDT: 'BINANCE:ETHUSDT',
   SOLUSDT: 'BINANCE:SOLUSDT', BNBUSDT: 'BINANCE:BNBUSDT',
 };
 const ticker = params.get('market') ?? '';
@@ -86,11 +86,14 @@ registerLayout({
 });
 const storage = practice ? memoryStorageAdapter() : localStorageAdapter();
 const previousOverlay = STRATEGY_PRESETS.find(p => p.id === 'ema21-52')!.name;
+// Beyond one ~10k-bar chunk Vela paints the recent window first, then backfills older bars
+// backward in bounded ranged requests while the chart stays interactive.
+const HISTORY_BARS = 20_000;
 const workspace = new VelaWorkspace(velaRoot, {
   layout: '1',
   symbol: 'BTC:BTCUSDT',
   timeframe: '60',
-  bars: 2000,
+  bars: HISTORY_BARS,
   live: true,
   renderer: TvRenderer,
   nativeBackend: chartBackend(),
@@ -117,7 +120,15 @@ const workspace = new VelaWorkspace(velaRoot, {
     get(key) {
       const raw = storage.get(key);
       const saved = typeof raw === 'string' ? decodeState(raw) : null;
-      if (saved?.ext?.tvPriceEmaInitialized) return raw;
+      if (saved?.ext?.tvPriceEmaInitialized) {
+        if (practice || saved.ext.tvHistoryBars === HISTORY_BARS) return raw;
+        // One-time migration: saved charts still ask for the old 2000-bar window.
+        return encodeState({
+          ...saved,
+          charts: (saved.charts ?? []).map(cell => ({ ...cell, bars: Math.max(cell.bars ?? 0, HISTORY_BARS) })),
+          ext: { ...saved.ext, tvHistoryBars: HISTORY_BARS },
+        });
+      }
       for (const cell of saved?.charts ?? []) {
         if (!cell.indicators) continue;
         const ledger = cell.indicators.manifest.filter(e => (typeof e === 'string' ? e : e.name) !== previousOverlay);
@@ -130,7 +141,7 @@ const workspace = new VelaWorkspace(velaRoot, {
           id: `c${i + 1}`, symbol: practiceSymbol, timeframe, bars: 2000,
         })) : [],
         ...saved,
-        ext: { ...saved?.ext, tvTimeframesInitialized: true, tvPriceEmaInitialized: true },
+        ext: { ...saved?.ext, tvTimeframesInitialized: true, tvPriceEmaInitialized: true, tvHistoryBars: HISTORY_BARS },
         // Vela omits an empty favorites array, including when the user removed the last star.
         timeframeFavorites: saved?.ext?.tvTimeframesInitialized ? saved.timeframeFavorites
           : saved?.timeframeFavorites ?? TIMEFRAMES.filter((tf) => tf !== '1W' && tf !== '1M'),

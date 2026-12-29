@@ -1,7 +1,7 @@
 import { timeframeToMs, type OHLCV } from '@luxalgo/vela';
 import { DatePicker, normalizeDateInput, Popover } from '@luxalgo/vela/ui';
 import { barClose, lastOpenClosedBy, type ChartCell, type VelaWorkspace } from '@luxalgo/vela/workspace';
-import { archiveStart, bucketStartUtc, getArchiveBars, isNq, normalizeTimeframe, nqSessionEnd, timeframeLabel } from '../providers/fullHistoryProvider.ts';
+import { archiveStart, bucketStartUtc, getArchiveBars, isCmeFuture, normalizeTimeframe, nqSessionEnd, timeframeLabel } from '../providers/fullHistoryProvider.ts';
 import { chartClock, DAY } from './chartClock.ts';
 
 const CONTEXT_BARS = 512;
@@ -9,7 +9,7 @@ const PAGE_BARS = 4096;
 
 function usesNqSession(cell: ChartCell, tf: string) {
   const ticker = cell.chart.data.resolve(cell.symbol)?.ticker;
-  return ticker && isNq(ticker) && timeframeToMs(tf) <= DAY;
+  return ticker && isCmeFuture(ticker) && timeframeToMs(tf) <= DAY;
 }
 
 export function replayClose(cell: ChartCell, open: number, tf = cell.timeframe): number {

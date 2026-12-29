@@ -30,6 +30,11 @@ export interface DatasetManifest {
     note: string;
     timeframes: Record<string, ArchiveFrame>;
   };
+  es?: {
+    symbol: string;
+    note: string;
+    timeframes: Record<string, ArchiveFrame>;
+  };
   xau?: {
     symbol: string;
     note: string;
@@ -338,6 +343,18 @@ const goldParts = new Map<string, Promise<OHLCV[]>>();
 const archiveStarts = new Map<string, number>();
 let manifestPromise: Promise<DatasetManifest> | undefined;
 
+// Deep history is backfilled in many ranged requests. Build each derived timeframe once per
+// source array; a reloaded archive is a new array, so its old results drop out with it.
+const derivedCache = new WeakMap<OHLCV[], Map<string, OHLCV[]>>();
+
+function derivedBars(source: OHLCV[], tf: string, build: () => OHLCV[]): OHLCV[] {
+  let byTimeframe = derivedCache.get(source);
+  if (!byTimeframe) derivedCache.set(source, byTimeframe = new Map());
+  let bars = byTimeframe.get(tf);
+  if (!bars) byTimeframe.set(tf, bars = build());
+  return bars;
+}
+
 function cachedBars(cache: Map<string, Promise<OHLCV[]>>, key: string, load: () => Promise<OHLCV[]>) {
   const existing = cache.get(key);
   if (existing) return existing;
@@ -369,7 +386,7 @@ export async function reloadArchives() {
   const previous = await manifestPromise;
   const manifest = await readManifest();
   const changed = new Set<string>();
-  for (const market of ['btc', 'nq', 'xau'] as const) {
+  for (const market of ['btc', 'nq', 'es', 'xau'] as const) {
     const old: Record<string, Coverage> = previous?.[market]?.timeframes ?? {};
     for (const [tf, frame] of Object.entries(manifest[market]?.timeframes ?? {})) {
       if (JSON.stringify(frame) === JSON.stringify(old[tf])) continue;
@@ -414,6 +431,19 @@ export function isNq(ticker: string): boolean {
   return ticker === 'NQ1!' || ticker === 'NQ=F';
 }
 
+function isEs(ticker: string): boolean {
+  return ticker === 'ES1!' || ticker === 'ES=F';
+}
+
+// NQ and ES share the CME equity-index session, so they share the session-aware replay and resampling.
+export function isCmeFuture(ticker: string): boolean {
+  return isNq(ticker) || isEs(ticker);
+}
+
+function futuresMarket(ticker: string): 'nq' | 'es' | null {
+  return isNq(ticker) ? 'nq' : isEs(ticker) ? 'es' : null;
+}
+
 function isGold(ticker: string): boolean {
   return ticker === 'XAUUSD' || ticker === 'XAU' || ticker === 'XAU/USD';
 }
@@ -425,10 +455,12 @@ function goldBase(tf: string): '1D' | '60' | '5' {
 export function archiveKey(ticker: string, timeframe: string, manifest: DatasetManifest): string | null {
   const tf = normalizeTimeframe(timeframe);
   if (isGold(ticker)) return `XAU:${goldBase(tf)}`;
-  if (isNq(ticker)) {
+  const market = futuresMarket(ticker);
+  if (market) {
+    const frames = manifest[market]?.timeframes ?? {};
     const base = tf.endsWith('S') ? '1S' : /[DWM]$/.test(tf) ? '1D'
-      : NQ_MINUTE_BASES.find(m => manifest.nq.timeframes[m]?.bars && Number(tf) % Number(m) === 0);
-    return base && manifest.nq.timeframes[base]?.bars ? `NQ:${base}` : null;
+      : NQ_MINUTE_BASES.find(m => frames[m]?.bars && Number(tf) % Number(m) === 0);
+    return base && frames[base]?.bars ? `${market.toUpperCase()}:${base}` : null;
   }
   if (ticker === 'BTCUSDT' && BTC_ARCHIVE_TIMEFRAMES.includes(tf)) {
     return `BTC:${/[DWM]$/.test(tf) ? '1D' : tf === '240' ? '240' : '60'}`;
@@ -436,35 +468,37 @@ export function archiveKey(ticker: string, timeframe: string, manifest: DatasetM
   return null;
 }
 
-function nqFeedLabel(tf: string): string {
-  return `NQ1! ${timeframeLabel(tf)} · ${tf.endsWith('S') ? '本地秒线档案' : 'Yahoo 延迟档案'}`;
+function futuresFeedLabel(ticker: string, tf: string): string {
+  return `${isEs(ticker) ? 'ES1!' : 'NQ1!'} ${timeframeLabel(tf)} · ${tf.endsWith('S') ? '本地秒线档案' : 'Yahoo 延迟档案'}`;
 }
 
-async function nqArchives() {
+async function futuresArchives(market: 'nq' | 'es') {
+  const root = market === 'es' ? 'ES1!' : 'NQ1!';
   const manifest = await loadManifest();
-  const frames = manifest.nq?.timeframes;
-  if (!frames) throw new Error('无法读取 NQ 历史数据清单');
+  const frames = manifest[market]?.timeframes;
+  if (!frames) throw new Error(market === 'es' ? '未初始化 ES，请运行 python scripts\\fetch_btc_history.py --es-only' : '无法读取 NQ 历史数据清单');
   const sources = new Map<string, string>();
   for (const tf of TIMEFRAMES) {
     // Use the largest exact divisor: 8m needs 2m bars, and 90m cannot use 1h bars.
-    const key = archiveKey('NQ1!', tf, manifest);
-    if (key) sources.set(tf, key.slice(3));
+    const key = archiveKey(root, tf, manifest);
+    if (key) sources.set(tf, key.slice(key.indexOf(':') + 1));
   }
-  if (!sources.size) throw new Error('NQ 历史数据清单没有可用的 K 线');
-  return { frames, sources, list: [...sources.keys()] };
+  if (!sources.size) throw new Error(`${root} 历史数据清单没有可用的 K 线`);
+  return { frames, sources, list: [...sources.keys()], root };
 }
 
-export async function getFullNqSeries(timeframe: string): Promise<OHLCV[]> {
+export async function getFullFuturesSeries(ticker: string, timeframe: string): Promise<OHLCV[]> {
+  const market = futuresMarket(ticker)!;
   const tf = normalizeTimeframe(timeframe);
-  const { frames, sources, list } = await nqArchives();
+  const { frames, sources, list, root } = await futuresArchives(market);
   const base = sources.get(tf);
   if (!base) {
-    throw new DataUnavailableError({ reason: 'timeframe', symbol: 'NQ1!', timeframe, finest: list[0], default: '1D' });
+    throw new DataUnavailableError({ reason: 'timeframe', symbol: root, timeframe, finest: list[0], default: '1D' });
   }
   const cfg = frames[base];
-  const bars = await cachedBars(baseCache, `NQ:${base}`, () => loadTupleDataset(cfg.file, cfg.gzip));
-  if (Number(tf) > 0) return nqSessionBars(bars, tf, base);
-  return tf === base ? bars : resampleBars(bars, tf);
+  const bars = await cachedBars(baseCache, `${market.toUpperCase()}:${base}`, () => loadTupleDataset(cfg.file, cfg.gzip));
+  return derivedBars(bars, tf, () => Number(tf) > 0 ? nqSessionBars(bars, tf, base)
+    : tf === base ? bars : resampleBars(bars, tf));
 }
 
 async function getGoldBars(ticker: string, tf: string, range: BarRange): Promise<OHLCV[]> {
@@ -480,7 +514,7 @@ async function getGoldBars(ticker: string, tf: string, range: BarRange): Promise
     const key = `XAU:${base}`;
     const frame = frames[base];
     const bars = await cachedBars(baseCache, key, () => loadTupleDataset(frame.file, frame.gzip));
-    return sliceRange(tf === base ? bars : resampleBars(bars, tf), range);
+    return sliceRange(tf === base ? bars : derivedBars(bars, tf, () => resampleBars(bars, tf)), range);
   }
   // Each intraday divisor tiles a UTC day. Year boundaries never split a target bar.
   const parts = frames['5'].parts;
@@ -509,11 +543,11 @@ export function getArchiveBars(ticker: string, timeframe: string, range: BarRang
   const tf = normalizeTimeframe(timeframe);
   if (isGold(ticker)) return getGoldBars(ticker, tf, range);
   let source: Promise<OHLCV[]>;
-  if (isNq(ticker)) {
-    source = getFullNqSeries(tf);
+  if (isCmeFuture(ticker)) {
+    source = getFullFuturesSeries(ticker, tf);
   } else if (ticker === 'BTCUSDT' && BTC_ARCHIVE_TIMEFRAMES.includes(tf)) {
     const base = /[DWM]$/.test(tf) ? '1D' : tf === '240' ? '240' : '60';
-    source = getFullBtcSeries(base).then((bars) => tf === base ? bars : resampleBars(bars, tf));
+    source = getFullBtcSeries(base).then((bars) => tf === base ? bars : derivedBars(bars, tf, () => resampleBars(bars, tf)));
   } else {
     return null;
   }
@@ -552,6 +586,9 @@ export class FullHistoryProvider implements DataProvider {
       case 'NQ1!':
       case 'NQ=F':
         return new URL('../assets/nq.svg', import.meta.url).href;
+      case 'ES1!':
+      case 'ES=F':
+        return new URL('../assets/es.svg', import.meta.url).href;
       case 'XAUUSD':
         return new URL('../assets/xau.svg', import.meta.url).href;
     }
@@ -569,6 +606,12 @@ export class FullHistoryProvider implements DataProvider {
         ticker: 'NQ1!',
         prefix: 'CME',
         description: 'E-mini Nasdaq-100 Futures (NQ=F · 分钟 / 小时 / 日线 · 延迟档案)',
+        type: 'futures',
+      },
+      {
+        ticker: 'ES1!',
+        prefix: 'CME',
+        description: 'E-mini S&P 500 Futures (ES=F · 2026 年起 · 5 分钟 / 小时 / 日线 · 延迟档案)',
         type: 'futures',
       },
       {
@@ -607,11 +650,14 @@ export class FullHistoryProvider implements DataProvider {
         timeframes: { finest: '5', default: '1D', list: XAU_TIMEFRAMES },
       };
     }
-    if (isNq(clean)) {
-      const { list } = await nqArchives();
+    const futures = futuresMarket(clean);
+    if (futures) {
+      const { list } = await futuresArchives(futures);
       return {
-        ticker: 'NQ1!',
-        description: 'CME E-mini Nasdaq-100 Futures (Delayed Free Archive)',
+        ticker: futures === 'es' ? 'ES1!' : 'NQ1!',
+        description: futures === 'es'
+          ? 'CME E-mini S&P 500 Futures (Delayed Free Archive)'
+          : 'CME E-mini Nasdaq-100 Futures (Delayed Free Archive)',
         exchange: 'CME',
         type: 'futures',
         timezone: 'America/New_York',
@@ -667,7 +713,7 @@ export class FullHistoryProvider implements DataProvider {
   async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
     const clean = ticker.toUpperCase();
     const tf = normalizeTimeframe(timeframe);
-    if (!isNq(clean) && !isGold(clean) && !TIMEFRAMES.includes(tf)) {
+    if (!isCmeFuture(clean) && !isGold(clean) && !TIMEFRAMES.includes(tf)) {
       throw new DataUnavailableError({
         reason: 'timeframe',
         symbol: clean,
@@ -678,7 +724,7 @@ export class FullHistoryProvider implements DataProvider {
     }
 
     const bars = await (getArchiveBars(clean, tf, range) ?? fetchBinanceBars(clean, tf, range));
-    if (isNq(clean)) this.onStatus?.('delayed', nqFeedLabel(tf));
+    if (isCmeFuture(clean)) this.onStatus?.('delayed', futuresFeedLabel(clean, tf));
     return bars;
   }
 
@@ -690,8 +736,8 @@ export class FullHistoryProvider implements DataProvider {
       this.onStatus?.('delayed', `${label} · ${goldBase(tf) === '1D' ? '现货日线 · 新浪' : '历史分时 · 非实时'}`);
       return () => {};
     }
-    if (isNq(clean)) {
-      this.onStatus?.('delayed', nqFeedLabel(tf));
+    if (isCmeFuture(clean)) {
+      this.onStatus?.('delayed', futuresFeedLabel(clean, tf));
       return () => {};
     }
 
