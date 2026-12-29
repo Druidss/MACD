@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-20T14:07:39Z",
+  "updatedAt": "2026-12-29T12:28:23Z",
   "format": "[time_ms, open, high, low, close, volume]",
   "btc": {
     "symbol": "BTCUSDT",
@@ -9,10 +9,10 @@
       "1D": {
         "file": "btc/BTC_1D.json",
         "gzip": false,
-        "bars": 5968,
+        "bars": 5977,
         "startUtc": "2010-08-18T00:00:00Z",
-        "endUtc": "2026-12-19T00:00:00Z",
-        "bytes": 327275,
+        "endUtc": "2026-12-28T00:00:00Z",
+        "bytes": 327824,
         "provenance": [
           {
             "range": "2009-01-03 .. 2010-08-17",
@@ -31,37 +31,37 @@
             "source": "Binance BTCUSDT spot 1d OHLCV"
           }
         ],
-        "updatedAt": "2026-12-20T14:04:34Z"
+        "updatedAt": "2026-12-29T12:12:09Z"
       },
       "240": {
         "file": "btc/BTC_4H.json.gz",
         "gzip": true,
-        "bars": 20458,
+        "bars": 20512,
         "startUtc": "2017-08-17T04:00:00Z",
-        "endUtc": "2026-12-20T08:00:00Z",
-        "bytes": 463656,
+        "endUtc": "2026-12-29T08:00:00Z",
+        "bytes": 464918,
         "provenance": [
           {
             "range": "2017-08-17 .. present",
             "source": "Binance BTCUSDT spot 4h OHLCV"
           }
         ],
-        "updatedAt": "2026-12-20T14:04:34Z"
+        "updatedAt": "2026-12-29T12:12:09Z"
       },
       "60": {
         "file": "btc/BTC_1H.json.gz",
         "gzip": true,
-        "bars": 81770,
+        "bars": 81984,
         "startUtc": "2017-08-17T04:00:00Z",
-        "endUtc": "2026-12-20T13:00:00Z",
-        "bytes": 1750138,
+        "endUtc": "2026-12-29T11:00:00Z",
+        "bytes": 1754850,
         "provenance": [
           {
             "range": "2017-08-17 .. present",
             "source": "Binance BTCUSDT spot 1h OHLCV"
           }
         ],
-        "updatedAt": "2026-12-20T14:04:34Z"
+        "updatedAt": "2026-12-29T12:12:09Z"
       }
     }
   },
@@ -72,50 +72,56 @@
       "1D": {
         "file": "nq/NQ_1D.json",
         "gzip": false,
-        "bars": 6629,
+        "bars": 6635,
         "startUtc": "2000-09-18T00:00:00Z",
-        "endUtc": "2026-12-18T00:00:00Z",
-        "bytes": 366296
+        "endUtc": "2026-12-29T00:00:00Z",
+        "bytes": 366644,
+        "updatedAt": "2026-12-29T12:28:23Z"
       },
       "60": {
         "file": "nq/NQ_1H.json.gz",
         "gzip": true,
-        "bars": 11550,
+        "bars": 11667,
         "startUtc": "2024-12-13T11:00:00Z",
-        "endUtc": "2026-12-18T21:00:00Z",
-        "bytes": 198790
+        "endUtc": "2026-12-29T12:00:00Z",
+        "bytes": 200865,
+        "updatedAt": "2026-12-29T12:28:23Z"
       },
       "15": {
         "file": "nq/NQ_15m.json.gz",
         "gzip": true,
-        "bars": 4521,
+        "bars": 4982,
         "startUtc": "2026-10-09T04:00:00Z",
-        "endUtc": "2026-12-18T21:45:00Z",
-        "bytes": 75813
+        "endUtc": "2026-12-29T12:15:00Z",
+        "bytes": 83374,
+        "updatedAt": "2026-12-29T12:28:23Z"
       },
       "5": {
         "file": "nq/NQ_5m.json.gz",
         "gzip": true,
-        "bars": 12580,
+        "bars": 13954,
         "startUtc": "2026-10-14T11:00:00Z",
-        "endUtc": "2026-12-18T21:55:00Z",
-        "bytes": 195148
+        "endUtc": "2026-12-29T12:15:00Z",
+        "bytes": 215584,
+        "updatedAt": "2026-12-29T12:28:23Z"
       },
       "2": {
         "file": "nq/NQ_2m.json.gz",
         "gzip": true,
-        "bars": 20126,
+        "bars": 23555,
         "startUtc": "2026-11-06T00:00:00Z",
-        "endUtc": "2026-12-18T21:58:00Z",
-        "bytes": 297309
+        "endUtc": "2026-12-29T12:18:00Z",
+        "bytes": 345597,
+        "updatedAt": "2026-12-29T12:28:23Z"
       },
       "1": {
         "file": "nq/NQ_1m.json.gz",
         "gzip": true,
-        "bars": 32700,
+        "bars": 39547,
         "startUtc": "2026-11-13T11:00:00Z",
-        "endUtc": "2026-12-18T21:59:00Z",
-        "bytes": 458665
+        "endUtc": "2026-12-29T12:18:00Z",
+        "bytes": 549104,
+        "updatedAt": "2026-12-29T12:28:23Z"
       }
     }
   },
@@ -334,16 +340,55 @@
       "1D": {
         "file": "xau/XAU_1D.json",
         "gzip": false,
-        "bars": 6104,
+        "bars": 6110,
         "startUtc": "2003-05-05T00:00:00Z",
-        "endUtc": "2026-12-18T00:00:00Z",
-        "bytes": 320305
+        "endUtc": "2026-12-29T00:00:00Z",
+        "bytes": 320619,
+        "updatedAt": "2026-12-29T12:21:51Z"
       }
     },
     "quote": {
-      "bid": 3657.528,
-      "ask": 3658.162,
-      "time": "2026-12-18T22:00:00Z"
+      "bid": 3591.508,
+      "ask": 3592.142,
+      "time": "2026-12-29T12:28:24Z"
+    }
+  },
+  "es": {
+    "symbol": "ES1!",
+    "note": "CME E-mini S&P 500 Futures. Yahoo Finance ES=F delayed archives from 2026-01-01; Yahoo serves 5m for the last 60 days and 1h for the last 730 days only. Not a live CME feed.",
+    "timeframes": {
+      "1D": {
+        "file": "es/ES_1D.json",
+        "gzip": false,
+        "bars": 249,
+        "startUtc": "2026-01-02T00:00:00Z",
+        "endUtc": "2026-12-29T00:00:00Z",
+        "bytes": 13873
+      },
+      "60": {
+        "file": "es/ES_1H.json.gz",
+        "gzip": true,
+        "bars": 5687,
+        "startUtc": "2026-01-02T05:00:00Z",
+        "endUtc": "2026-12-29T11:00:00Z",
+        "bytes": 88493
+      },
+      "15": {
+        "file": "es/ES_15m.json.gz",
+        "gzip": true,
+        "bars": 3564,
+        "startUtc": "2026-10-30T13:00:00Z",
+        "endUtc": "2026-12-29T11:45:00Z",
+        "bytes": 53265
+      },
+      "5": {
+        "file": "es/ES_5m.json.gz",
+        "gzip": true,
+        "bars": 10629,
+        "startUtc": "2026-10-30T13:00:00Z",
+        "endUtc": "2026-12-29T11:55:00Z",
+        "bytes": 141344
+      }
     }
   }
 }
