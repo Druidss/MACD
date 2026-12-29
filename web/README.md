@@ -92,10 +92,10 @@ npm run dev
 
 ## 部署到 Vercel
 
-仓库根目录的 [vercel.json](../vercel.json) 已配置构建：在 `web` 目录安装并构建，输出 `web/dist`。构建需要读取仓库根目录的 `data/`，所以 **Root Directory 保持为仓库根目录，不要改成 `web`**。
+不需要 `vercel.json`，Vercel 会识别为 Vite 项目（安装 `npm install`，构建 `npm run build`，输出 `dist`）。不要在仓库里加会 `cd web` 的配置：Root Directory 是 `web` 时，构建本来就在 `web` 目录里运行。
 
-1. 在 [vercel.com/new](https://vercel.com/new) 用 GitHub 账号导入 `Druidss/MACD`，Production Branch 选 `feat/vela-tv-web` 或 `main`；
-2. Framework Preset 选 **Other**，其余保持 `vercel.json` 的设置，点 Deploy；
+1. 在 [vercel.com/new](https://vercel.com/new) 用 GitHub 账号导入 `Druidss/MACD`，**Root Directory 设为 `web`**，Production Branch 选 `feat/vela-tv-web`；
+2. 在项目 Settings → General → Root Directory 下，打开 **Include source files outside of the Root Directory in the Build Step**。网页的历史数据放在仓库根目录的 `data/`（`vite.config.ts` 的 `publicDir: ../data`），关掉它会得到一个没有数据的空站点；
 3. 之后每次推送自动重新构建并部署。
 
 线上是纯静态站点：BTC、ETH、SOL、BNB、QQQ、SPY 由浏览器直连币安实时更新；NQ、ES、黄金只显示构建时的档案，不提供「更新行情」。Vercel Hobby 的定时任务每天最多一次，不适合做分钟级刷新，需要更新这三者时重新推送数据即可。
