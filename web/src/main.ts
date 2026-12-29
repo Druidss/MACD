@@ -73,6 +73,7 @@ const params = new URLSearchParams(location.search);
 const practice = params.get('replay') === '5';
 const markets: Record<string, string> = {
   'NQ1!': 'CME:NQ1!', 'ES1!': 'CME:ES1!', XAUUSD: 'SPOT:XAUUSD', ETHUSDT: 'BINANCE:ETHUSDT',
+  QQQBUSDT: 'BINANCE:QQQBUSDT', SPYBUSDT: 'BINANCE:SPYBUSDT',
   SOLUSDT: 'BINANCE:SOLUSDT', BNBUSDT: 'BINANCE:BNBUSDT',
 };
 const ticker = params.get('market') ?? '';

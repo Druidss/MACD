@@ -50,6 +50,13 @@ const BINANCE_WS_HOSTS = [
   'wss://stream.binance.com:9443/ws',
 ];
 
+// Binance's tokenized US ETFs trade 24/7 against USDT. Their 1m history starts mid-2026 and
+// many minutes have no trade, so those bars are flat. Prices track the ETF, not an exchange print.
+const BINANCE_TOKENIZED: Record<string, string> = {
+  QQQBUSDT: 'QQQ 纳指 100 ETF · 币安代币化 · 24/7 · 2026-06-30 起',
+  SPYBUSDT: 'SPY 标普 500 ETF · 币安代币化 · 24/7 · 2026-07-07 起',
+};
+
 export const TIMEFRAMES = [
   '1S', '5S', '10S', '15S', '30S',
   '1', '2', '3', '5', '8', '10', '15', '30', '45', '90',
@@ -638,6 +645,9 @@ export class FullHistoryProvider implements DataProvider {
         description: 'BNB / USDT · Binance 实时',
         type: 'crypto',
       },
+      ...Object.entries(BINANCE_TOKENIZED).map(([ticker, description]) => ({
+        ticker, prefix: 'BINANCE', description, type: 'stock',
+      })),
     ];
   }
 
@@ -674,11 +684,12 @@ export class FullHistoryProvider implements DataProvider {
     }
 
     if (clean !== 'BTCUSDT') {
+      const tokenized = BINANCE_TOKENIZED[clean];
       return {
         ticker: clean,
-        description: `${clean} (Binance Live via data-api.binance.vision)`,
+        description: tokenized ?? `${clean} (Binance Live via data-api.binance.vision)`,
         exchange: 'BINANCE',
-        type: 'crypto',
+        type: tokenized ? 'stock' : 'crypto',
         timezone: 'Etc/UTC',
         session: '24x7',
         currency: 'USDT',
@@ -686,7 +697,7 @@ export class FullHistoryProvider implements DataProvider {
         minmov: 1,
         timeframes: {
           finest: '1S',
-          default: '60',
+          default: tokenized ? '1' : '60',
           list: TIMEFRAMES,
         },
       } as SymbolInfo;

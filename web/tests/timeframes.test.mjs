@@ -292,3 +292,14 @@ test('archives page backward in contiguous chunks until the oldest bar', async (
   assert.deepEqual(times, all.map(bar => bar.time));
   assert.deepEqual(await provider.getBars('ES1!', '5', { to, limit: 1000 }), []);
 });
+
+test('tokenized QQQ and SPY are listed as 24/7 Binance stocks that open on 1m', async () => {
+  const provider = new FullHistoryProvider();
+  const listed = (await provider.listSymbols()).filter(({ type }) => type === 'stock');
+  assert.deepEqual(listed.map(({ ticker }) => ticker), ['QQQBUSDT', 'SPYBUSDT']);
+  const info = await provider.getSymbolInfo('qqqbusdt');
+  assert.equal(info.type, 'stock');
+  assert.equal(info.session, '24x7');
+  assert.equal(info.timeframes.default, '1');
+  assert.equal((await provider.getSymbolInfo('ETHUSDT')).timeframes.default, '60');
+});

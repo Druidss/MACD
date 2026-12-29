@@ -616,6 +616,15 @@ export function mountStrategyDrawer(
           </div>
         </div>
         <div class="tv-info-card">
+          <h4>QQQ / SPY · 币安代币化美股 ETF</h4>
+          <div class="tv-info-line">QQQBUSDT 自 2026-06-30、SPYBUSDT 自 2026-07-07 起，1m 到 1d 全部来自币安现货。24/7 交易，实时更新，无需服务器。</div>
+          <div class="tv-info-line" style="color:#f59e0b;margin-top:4px;">代币价格跟踪 ETF，不是交易所成交价；流动性薄，许多 1 分钟 K 线开高低收相同（该分钟无成交）。没有 2022 年数据。</div>
+          <div class="tv-era-buttons">
+            <button class="tv-btn-secondary" data-era="stock-QQQBUSDT">切到 QQQ 1m</button>
+            <button class="tv-btn-secondary" data-era="stock-SPYBUSDT">切到 SPY 1m</button>
+          </div>
+        </div>
+        <div class="tv-info-card">
           <h4>画线标注 & 工作区备份</h4>
           <div class="tv-info-line">左侧提供 79 种 TradingView 风格画线/测量/磁吸标注工具，自动保存在浏览器本地存储。</div>
           <div class="tv-info-line">也可随时将当前画线、布局、指标参数导出为 JSON 备份或跨设备恢复：</div>
@@ -787,6 +796,9 @@ export function mountStrategyDrawer(
             workspace.active.setSymbol('CME:ES1!');
             workspace.active.setTimeframe(tf);
             workspace.toast(`已切换到 CME:ES1! ${timeframeLabel(tf)}`, 'info');
+          } else if (era?.startsWith('stock-')) {
+            workspace.active.setSymbol(`BINANCE:${era.slice(6)}`);
+            workspace.active.setTimeframe('1');
           } else if (era?.startsWith('xau-')) {
             workspace.active.setSymbol('SPOT:XAUUSD');
             workspace.active.setTimeframe(era.slice(4));
