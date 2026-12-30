@@ -42,6 +42,35 @@ export default defineConfig({
           res.end(JSON.stringify({ error: '行情进程失败，详情见本地服务终端' }));
         }
       });
+      // Local stand-in for market-worker.mjs: ?cloud then runs the Yahoo-backed rolling SPX locally.
+      const yahooSymbols: Record<string, string> = { SPX: '^GSPC', NQ: 'NQ=F', ES: 'ES=F' };
+      const yahooRanges: Record<string, string> = { '1m': '7d', '5m': '60d', '1h': '730d', '1d': '10y' };
+      server.middlewares.use('/api/market', async (req, res) => {
+        const url = new URL(req.url ?? '', 'http://localhost');
+        const symbol = yahooSymbols[url.searchParams.get('symbol') ?? ''];
+        const interval = url.searchParams.get('interval') ?? '';
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        if (!symbol || !yahooRanges[interval]) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'Unsupported market' }));
+          return;
+        }
+        try {
+          const endpoint = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${yahooRanges[interval]}&interval=${interval}`;
+          const response = await fetch(endpoint, { headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' } });
+          if (!response.ok) throw new Error(`Yahoo HTTP ${response.status}`);
+          const result = (await response.json()).chart.result[0];
+          const q = result.indicators.quote[0];
+          const bars = (result.timestamp as number[])
+            .map((t, i) => [t * 1000, q.open[i], q.high[i], q.low[i], q.close[i], q.volume?.[i] ?? 0])
+            .filter(row => row.slice(1, 5).every(p => Number.isFinite(p) && p > 0));
+          res.end(JSON.stringify({ bars, asOf: result.meta.regularMarketTime * 1000 || bars.at(-1)?.[0] }));
+        } catch (error) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ error: String(error) }));
+        }
+      });
       server.middlewares.use('/momentum-review.html', (_req, res) => {
         const review = path.resolve(__dirname, '../output/momentum/review.html');
         res.setHeader('Cache-Control', 'no-store');

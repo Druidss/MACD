@@ -106,7 +106,7 @@ export function mountStrategyDrawer(
   let manifest: DatasetManifest | null = null;
   let syncing = false;
   let syncError = false;
-  let syncText = import.meta.env.DEV ? '页面在前台时每分钟自动检查；回放期间暂停' : 'SPX / ES / NQ 前台每 30 秒检查 Yahoo 行情，报价时间为德国时间';
+  let syncText = import.meta.env.DEV ? '页面在前台时每分钟自动检查；回放期间暂停' : 'SPX / NQ 前台每 30 秒检查 Yahoo 行情，报价时间为德国时间';
   let nextCheck = Date.now() + 8_000;
   let refreshTimer: number | undefined;
   const pendingArchives = new Set<string>();
@@ -597,8 +597,8 @@ export function mountStrategyDrawer(
           </div>
         </div>
         <div class="tv-info-card">
-          <h4>SPX · 盘中现货 / 盘外 ES</h4>
-          <div class="tv-info-line">淡紫色为美股常规时段。分时图盘外显示 ES 原价，切换时可能跳空。经典 MACD 使用 ES，缺少 ES 的早期区间仅显示现货。日线及以上主图使用 SPX。2024-01-02 起，分钟档案来自 thillsss / SPX-MES-VIX-data，近期和日线来自 Yahoo。2024-05-30 缺 77 分钟，2026-02-23 缺 5 分钟，未插值。</div>
+          <h4>SPX · 24 小时滚动（盘中现货 / 盘外 ES 折算）</h4>
+          <div class="tv-info-line">淡紫色为美股常规时段（4 小时以下周期显示）。盘外用 ES 期货减去当天实测的基差，折算到 SPX 点位，开收盘不跳空；基差变化（含季度换月）落在纽约 17:00–18:00 停盘间隙。价格与 MACD 使用同一条滚动序列。缺少 ES 的早期区间仅显示现货。2024-01-02 起，分钟档案来自 thillsss / SPX-MES-VIX-data，近期和日线来自 Yahoo。2024-05-30 缺 77 分钟，2026-02-23 缺 5 分钟，未插值。</div>
           <button class="tv-btn-secondary" data-spx-full>加载当前周期至 2024 年（SPX）</button><div class="tv-info-line" data-spx-result role="status"></div>
         </div>
         <div class="tv-info-card">

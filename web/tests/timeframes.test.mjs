@@ -266,7 +266,8 @@ test('ES reads its own archive and builds intervals on the CME session grid', as
   assert.deepEqual(quarter.map(({ time, high, low, volume }) => [time - start, high, low, volume]),
     [[0, 8, 0, 6], [900_000, 11, 3, 6], [1_800_000, 14, 6, 6], [2_700_000, 17, 9, 6]]);
   assert.equal((await provider.getSymbolInfo('ES=F')).timeframes.finest, '5');
-  assert.ok((await provider.listSymbols()).some(({ ticker }) => ticker === 'ES1!'));
+  // ES still feeds the rolling SPX but is no longer a listed symbol of its own.
+  assert.ok(!(await provider.listSymbols()).some(({ ticker }) => ticker === 'ES1!'));
   await assert.rejects(provider.getBars('ES1!', '1', { limit: 1 }), DataUnavailableError);
 });
 
@@ -301,11 +302,11 @@ test('only tokenized QQQ is listed as a Binance stock that opens on 1m', async (
   assert.equal(info.type, 'stock');
   assert.equal(info.session, '24x7');
   assert.equal(info.timeframes.default, '1');
-  assert.deepEqual((await provider.listSymbols()).map(s=>s.ticker).sort(), ['BTCUSDT','ES1!','NQ1!','QQQBUSDT','SPX','XAUUSD']);
+  assert.deepEqual((await provider.listSymbols()).map(s=>s.ticker).sort(), ['BTCUSDT','NQ1!','QQQBUSDT','SPX','XAUUSD']);
 });
 import { composeSpx, cashHours } from '../src/providers/spxComposite.ts';
 
-test('SPX switches prices at the bell but its MACD inputs stay on ES',()=>{
+test('rolling SPX shifts ES to cash levels outside the bell',()=>{
   const day=Date.UTC(2026,11,28);
   const {start,end}=cashHours(day);
   assert.equal(start,day+870*60000);
@@ -313,13 +314,20 @@ test('SPX switches prices at the bell but its MACD inputs stay on ES',()=>{
   const times=[start-60000,start,end-60000,end];
   const es=times.map((time,i)=>bar(time,6000+i));
   const result=composeSpx([bar(start,5950),bar(end-60000,5951)],es,1,1);
-  assert.deepEqual(result.price.map(b=>b.close),[6000,5950,5951,6003]);
-  assert.deepEqual(result.futures,es);
+  // ES sits 51 points above cash, so the pre-open and after-close bars meet the cash minutes without a gap.
+  assert.deepEqual(result.map(b=>b.close),[5949,5950,5951,5952]);
+  // A changed basis (here a roll) applies from the next CME session at 18:00 New York, not at the bell.
+  const next=cashHours(day+86400000);
+  const overnight=Date.UTC(2026,11,29,0);
+  const rolled=composeSpx(
+    [bar(start,5950),bar(end-60000,5951),bar(next.start,5955)],
+    [bar(start,6001),bar(end-60000,6002),bar(end,6003),bar(overnight,6040),bar(next.start,6045)],1,1);
+  assert.deepEqual(rolled.map(b=>b.close),[5950,5951,5952,5950,5955]);
   assert.equal(cashHours(Date.UTC(2026,6,6)).start,Date.UTC(2026,6,6,13,30));
   const half=cashHours(Date.UTC(2026,11,24));
   assert.equal(half.end,Date.UTC(2026,11,24,18));
   const result2=composeSpx([bar(half.start,5950)],[bar(half.start,6000),bar(half.end,6010)],5,5);
-  assert.deepEqual(result2.price.map(b=>b.close),[5950,6010]);
+  assert.deepEqual(result2.map(b=>b.close),[5950,6010]);
 });
 import { shareSavedLines } from '../src/ui/globalLines.ts';
 test('old layouts share price and time lines only within a symbol',()=>{
@@ -332,10 +340,10 @@ test('old layouts share price and time lines only within a symbol',()=>{
   assert.deepEqual(state.charts.map(c=>c.drawings.drawings.map(d=>d.type)),[['hline','vline'],['hline','vline'],[]]);
 });
 import { prepareLayout } from '../src/ui/layouts.ts';
-test('ES five-panel layouts retain their own symbol, timeframes and drawings',()=>{
+test('saved ES charts open as the rolling SPX, keeping timeframes but not ES-priced lines',()=>{
   const charts=['6D','1D','720','360','180'].map((timeframe,i)=>({id:'c'+i,symbol:i?'CME:ES1!':'ES=F',timeframe,drawings:{version:1,drawings:[{id:'one',type:'hline',anchors:[{time:123,price:6000}]}]}}));
   prepareLayout({layout:'five-replay',charts});
-  assert.ok(charts.every(c=>c.symbol==='CME:ES1!'&&c.drawings.drawings[0].anchors[0].price===6000));
+  assert.ok(charts.every(c=>c.symbol==='CBOE:SPX'&&c.drawings===undefined));
   assert.deepEqual(charts.map(c=>c.timeframe),['6D','1D','720','360','180']);
 });
 import { germanTime } from '../src/ui/chartClock.ts';

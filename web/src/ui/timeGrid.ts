@@ -116,7 +116,8 @@ registerRendererLayer({
         const { grid, timeScale } = data.getConfig();
 
         const { from, to } = coords.visibleTimeRange();
-        if(data.isSpx() && coords.barInterval<DAY){
+        // Shade cash hours only on intraday frames below 4h; at 4h and above a bar spans the session.
+        if(data.isSpx() && coords.barInterval<4*3600000){
           ctx.fillStyle='rgba(190, 156, 255, 0.145)';
           const half=coords.pxPerBar()/2;
           for(let d=Math.floor(from/DAY)*DAY;d<=to;d+=DAY){

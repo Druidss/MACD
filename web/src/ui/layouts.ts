@@ -6,7 +6,11 @@ export function prepareLayout(state:Layout) {
   state.timezone='Europe/Berlin';
   state.sync={...state.sync,drawings:true};
   for(const cell of state.charts??[]){
-    if(/(^|:)(ES1!|ES=F|ES)$/i.test(cell.symbol??'')) cell.symbol='CME:ES1!';
+    // ES is folded into the rolling SPX. Its lines sit about one basis (~60 points) above SPX, so they are dropped.
+    if(/(^|:)(ES1!|ES=F|ES)$/i.test(cell.symbol??'')){
+      cell.symbol='CBOE:SPX';
+      delete cell.drawings;
+    }
     if(/(^|:)(ETHUSDT|SOLUSDT|BNBUSDT|SPYBUSDT|SPY)$/i.test(cell.symbol??'')){
       cell.symbol='BTC:BTCUSDT';
       delete cell.drawings;
@@ -23,7 +27,6 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
     <div class="layout-controls">
       <button class="tv-btn-secondary" data-five="BTC">BTC 五格</button>
       <button class="tv-btn-secondary" data-five="SPX">SPX 五格</button>
-      <button class="tv-btn-secondary" data-five="ES">ES 五格</button>
       <button class="tv-btn-primary" data-store-five>保存当前五格</button>
     </div>
     <div class="layout-controls"><input maxlength="48" aria-label="布局名称" placeholder="新布局名称，如 BTC 短线"><button class="tv-btn-primary" data-save>另存为新布局</button></div><div class="layout-controls">
@@ -45,16 +48,16 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
     const names:string[]=await request('GET');
     select.replaceChildren(new Option('选择已保存的布局',''),...names.map(name=>new Option(name,name)));
     if(current) select.value=current;
-    for(const key of ['BTC','SPX','ES']){
+    for(const key of ['BTC','SPX']){
       const button=root.querySelector<HTMLButtonElement>('[data-five="'+key+'"]')!;
       button.title=names.includes(presetName(key))?'恢复已保存的五格视图':'打开默认五格视图';
       button.classList.toggle('has-layout',names.includes(presetName(key)));
     }
     status.textContent=names.length?'绿色圆点表示已保存。各品种独立保存周期、分屏、指标和画线。':'点上方品种打开五格，调整后点「保存当前五格」。';
   }
-  const symbols={BTC:'BTC:BTCUSDT',SPX:'CBOE:SPX',ES:'CME:ES1!'} as const;
+  const symbols={BTC:'BTC:BTCUSDT',SPX:'CBOE:SPX'} as const;
   const presetName=(key:string)=>key+' · 五格';
-  for(const key of ['BTC','SPX','ES'] as const){
+  for(const key of ['BTC','SPX'] as const){
     root.querySelector('[data-five="'+key+'"]')!.addEventListener('click',()=>void run(async()=>{
       const name=presetName(key);
       const names:string[]=await request('GET');
@@ -79,8 +82,8 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
   }
   async function saveFive(){
     const cells=workspace.cells();
-    const key=(['BTC','SPX','ES'] as const).find(k=>cells.length===5&&cells.every(c=>(c.chart.market.symbol??c.symbol).split(':').pop()===symbols[k].split(':').pop()));
-    if(!key){ status.textContent='请先打开 BTC、SPX 或 ES 五格，五张图须为同一品种。';return; }
+    const key=(['BTC','SPX'] as const).find(k=>cells.length===5&&cells.every(c=>(c.chart.market.symbol??c.symbol).split(':').pop()===symbols[k].split(':').pop()));
+    if(!key){ status.textContent='请先打开 BTC 或 SPX 五格，五张图须为同一品种。';return; }
     const name=presetName(key);
     const state=workspace.getState();
     state.charts=state.charts?.filter(chart=>cells.some(c=>c.id===chart.id));

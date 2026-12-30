@@ -9,13 +9,12 @@ import { decodeState, encodeState, memoryStorageAdapter, registerLayout, VelaWor
 import { localStorageAdapter } from '@luxalgo/vela/widget';
 import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 
-import { esByFrame } from './providers/spxComposite';
-import { isLocalSpxAvailable } from './providers/ibkrSpx';
-import { FullHistoryProvider, normalizeTimeframe, TIMEFRAMES, type LiveFeedStatus } from './providers/fullHistoryProvider';
+import { FullHistoryProvider, TIMEFRAMES, type LiveFeedStatus } from './providers/fullHistoryProvider';
 import { PRICE_EMA, STRATEGY_PRESETS } from './strategies/presets';
 import { tvDarkTheme, tvLightTheme } from './theme/tvTheme';
 import { mountChartReplay } from './ui/chartReplay';
 import { mountChartToolbar } from './ui/chartToolbar';
+import { mountPaneHeights } from './ui/paneHeights';
 import { mountStrategyDrawer, type StrategyDrawerController } from './ui/strategyDrawer';
 import { TvRenderer } from './ui/timeGrid';
 
@@ -76,7 +75,7 @@ function chartBackend(): 'auto' | 'canvas2d' {
 const params = new URLSearchParams(location.search);
 const practice = params.get('replay') === '5';
 const markets: Record<string, string> = {
-  SPX: 'CBOE:SPX', 'ES1!': 'CME:ES1!', ES: 'CME:ES1!',
+  SPX: 'CBOE:SPX', 'ES1!': 'CBOE:SPX', ES: 'CBOE:SPX',
   'NQ1!': 'CME:NQ1!', XAUUSD: 'SPOT:XAUUSD',
   QQQBUSDT: 'BINANCE:QQQBUSDT',
 };
@@ -94,21 +93,6 @@ const previousOverlay = STRATEGY_PRESETS.find(p => p.id === 'ema21-52')!.name;
 // Beyond one ~10k-bar chunk Vela paints the recent window first, then backfills older bars
 // backward in bounded ranged requests while the chart stays interactive.
 const HISTORY_BARS = 20_000;
-class MarketPineEngine extends PineWorkerEngine {
-  override execute(...[req,handlers]:Parameters<PineWorkerEngine['execute']>){
-    if(!isLocalSpxAvailable() && req.market.symbol.split(':').pop()==='SPX' && req.prepared.meta.title.startsWith('MACD 经典副图')){
-      const tf=normalizeTimeframe(req.market.timeframe);
-      const getBars=()=>{
-        const source=req.getBars?.()??req.bars;
-        const map=esByFrame.get(tf);
-        if(!map) return [];
-        return source.map(b=>map.get(b.time)).filter(b=>b!==undefined);
-      };
-      return super.execute({...req,bars:getBars(),getBars},handlers);
-    }
-    return super.execute(req,handlers);
-  }
-}
 const workspace = new VelaWorkspace(velaRoot, {
   layout: '1',
   symbol: 'BTC:BTCUSDT',
@@ -182,7 +166,7 @@ const workspace = new VelaWorkspace(velaRoot, {
     archive: () => fullHistoryProvider,
   },
   engines: {
-    pine: () => new MarketPineEngine(),
+    pine: () => new PineWorkerEngine(),
   },
   indicators: [
     { ...PRICE_EMA, language: 'pine', enabled: true },
@@ -203,6 +187,7 @@ workspace.on('cell:created',({id})=>{const cell=workspace.cell(id);if(cell)bindS
 workspace.sync.set('drawings', true);
 linkLevels(workspace);
 mountChartToolbar(workspace);
+mountPaneHeights(workspace);
 mountChartReplay(workspace, practice, () => drawerCtrl?.scheduleRefresh());
 
 // 3. Mount TradingView-style bottom Strategy Tester, Trade List & Pine Editor

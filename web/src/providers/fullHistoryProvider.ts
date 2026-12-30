@@ -1,4 +1,4 @@
-import { composeSpx, esByFrame } from './spxComposite.ts';
+import { composeSpx } from './spxComposite.ts';
 import { DataUnavailableError, timeframeToMs } from '@luxalgo/vela';
 import type { BarRange, DataProvider, OHLCV, SymbolDescriptor, SymbolInfo } from '@luxalgo/vela';
 import { chartClock, DAY, germanTime } from '../ui/chartClock.ts';
@@ -652,10 +652,9 @@ async function yahooSeries(ticker:string,tf:string):Promise<Snapshot>{
       minutes && base===60 ? rawYahoo('ES1!','5').catch(()=>null) : null,
     ]);
     if(!es?.bars.length || es.detail.includes('历史档案') || spot.detail.includes('历史档案')){
-      esByFrame.delete(tf);
       return {bars:minutes?derivedBars(spot.bars,tf,()=>spxSession(spot.bars,minutes)):spot.bars,stale:true,detail:'SPX · 数据异常 · 仅现货'};
     }
-    let bars=spot.bars, futures=es.bars;
+    let bars=spot.bars;
     if(minutes){
       const cutoff=Math.floor((es.asOf??Date.now())/60000)*60000;
       const cash=spot.bars.filter(b=>b.time<=cutoff);
@@ -663,19 +662,17 @@ async function yahooSeries(ticker:string,tf:string):Promise<Snapshot>{
       // A 1h bar straddles the opening bell. Use finer bars where available.
       if(fine?.bars.length && !fine.stale){
         const recent=composeSpx(cash,fine.bars.filter(b=>b.time<=cutoff),minutes,5);
-        const firstFull=recent.price[1]?.time;
-        if(firstFull && recent.price.at(-1)!.time>=combined.price.at(-1)!.time){
-          combined.price=combined.price.filter(b=>b.time<firstFull).concat(recent.price.slice(1));
+        const firstFull=recent[1]?.time;
+        if(firstFull && recent.at(-1)!.time>=combined.at(-1)!.time){
+          combined.splice(0,combined.length,...combined.filter(b=>b.time<firstFull),...recent.slice(1));
         }
       }
-      futures=combined.futures;
-      const first=combined.price[0].time;
+      const first=combined[0].time;
       const history=await spxHistory(tf);
       const cut=history.findIndex(b=>b.time>=first);
-      bars=history.slice(0,cut<0?history.length:cut).concat(combined.price);
+      bars=history.slice(0,cut<0?history.length:cut).concat(combined);
     }
-    esByFrame.set(tf,new Map(futures.map(b=>[b.time,b])));
-    return {bars,stale:es.stale,detail:(minutes?'SPX 盘中 / ES 盘外':'SPX 日线')+' · MACD 用 ES · '+es.detail.split(' · ').slice(1).join(' · ')};
+    return {bars,stale:es.stale,detail:(minutes?'滚动 SPX · 盘外 ES 按基差折算':'SPX 日线')+' · '+es.detail.split(' · ').slice(1).join(' · ')};
   })();
   snapshots.set(key,{at:Date.now(),pending});
   return pending;
@@ -729,10 +726,12 @@ export class FullHistoryProvider implements DataProvider {
         return new URL('../assets/btc.svg', import.meta.url).href;
       case 'NQ1!':
       case 'NQ=F':
+      case 'QQQBUSDT':
         return new URL('../assets/nq.svg', import.meta.url).href;
+      case 'SPX':
       case 'ES1!':
       case 'ES=F':
-        return new URL('../assets/es.svg', import.meta.url).href;
+        return new URL('../assets/spx.svg', import.meta.url).href;
       case 'XAUUSD':
         return new URL('../assets/xau.svg', import.meta.url).href;
     }
@@ -740,16 +739,12 @@ export class FullHistoryProvider implements DataProvider {
 
   async listSymbols(): Promise<SymbolDescriptor[]> {
     return [
-      { ticker: 'SPX', prefix: 'CBOE', description: isLocalSpxAvailable() ? 'S&P 500 Cash Index · IBKR Gateway' : '盘中 SPX / 盘外 ES · MACD 使用 ES · 延迟', type: 'index' },
+      { ticker: 'SPX', prefix: 'CBOE', description: isLocalSpxAvailable() ? 'S&P 500 Cash Index · IBKR Gateway' : 'SPX 24 小时滚动 · 盘中现货 / 盘外 ES 按基差折算 · 延迟', type: 'index' },
       {
         ticker: 'BTCUSDT',
         prefix: 'BTC',
         description: 'Bitcoin / USDT · 全历史 2010–至今 + Binance 实时',
         type: 'crypto',
-      },
-      {
-        ticker: 'ES1!', prefix: 'CME', type: 'futures',
-        description: 'ES 主连 · E-mini 标普 500 期货 · ES=F · 延迟行情',
       },
       {
         ticker: 'NQ1!',
