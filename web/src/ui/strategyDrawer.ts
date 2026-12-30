@@ -1,3 +1,5 @@
+import { berlin, germanTime } from './chartClock';
+import { mountLayouts, prepareLayout } from './layouts';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import {
   archiveKey,
@@ -17,7 +19,7 @@ import {
 } from '../strategies/backtester';
 import { STRATEGY_PRESETS } from '../strategies/presets';
 
-type DrawerTab = 'tester' | 'trades' | 'editor' | 'data';
+type DrawerTab = 'layouts' | 'tester' | 'trades' | 'editor' | 'data';
 
 function escapeHtml(s: string): string {
   return s
@@ -29,9 +31,7 @@ function escapeHtml(s: string): string {
 
 function fmtDateTime(ms: number): string {
   if (!ms) return '-';
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:00`;
+  return berlin.format(ms).slice(0,16).replace('T',' ');
 }
 
 function fmtMoney(v: number): string {
@@ -106,7 +106,7 @@ export function mountStrategyDrawer(
   let manifest: DatasetManifest | null = null;
   let syncing = false;
   let syncError = false;
-  let syncText = import.meta.env.DEV ? '页面在前台时每分钟自动检查；回放期间暂停' : '静态站只读 · 自动归档需本地开发服务';
+  let syncText = import.meta.env.DEV ? '页面在前台时每分钟自动检查；回放期间暂停' : 'SPX / ES / NQ 前台每 30 秒检查 Yahoo 行情，报价时间为德国时间';
   let nextCheck = Date.now() + 8_000;
   let refreshTimer: number | undefined;
   const pendingArchives = new Set<string>();
@@ -130,13 +130,10 @@ export function mountStrategyDrawer(
       const daily = archiveKey(ticker, timeframe, manifest) === 'XAU:1D';
       const quote = gold.quote;
       const last = daily ? '日线' : `历史至 ${gold.timeframes['5'].endUtc.slice(0, 10)}`;
-      detail = `XAU ${tf} · ${last}` + (quote ? ` · 买/卖 ${quote.bid} / ${quote.ask} · ${quote.time.slice(5, 16).replace('T', ' ')} UTC` : '');
+      detail = `XAU ${tf} · ${last}` + (quote ? ` · 买/卖 ${quote.bid} / ${quote.ask} · ${germanTime(Date.parse(quote.time))}` : '');
       status = 'delayed';
-    } else if (ticker === 'NQ1!' || ticker === 'NQ=F') {
+    } else if ((ticker === 'NQ1!' || ticker === 'NQ=F') && !detail.startsWith('NQ ·')) {
       detail = `NQ1! ${tf} · ${tf.endsWith('s') ? '本地秒线档案' : 'Yahoo 延迟行情'}`;
-      status = 'delayed';
-    } else if (ticker === 'ES1!' || ticker === 'ES=F') {
-      detail = `ES1! ${tf} · Yahoo 延迟行情`;
       status = 'delayed';
     }
     pill.title = detail;
@@ -211,7 +208,7 @@ export function mountStrategyDrawer(
         if (!replaying()) for (const key of pendingArchives) if (!failed.has(key)) pendingArchives.delete(key);
       }
       syncError = errors.length > 0;
-      const checked = result.checkedAt.slice(0, 19).replace('T', ' ') + ' UTC';
+      const checked = germanTime(Date.parse(result.checkedAt));
       syncText = `${checked} · ` + (syncError ? `更新异常，保留原行情 · ${errors.join('；')}`
         : result.changed.length ? `已更新 ${result.changed.join('、')}` : '已检查，暂无新行情');
       if (manual && !replaying()) workspace.toast(syncText, syncError ? 'error' : 'success');
@@ -366,6 +363,7 @@ export function mountStrategyDrawer(
       if (!file) return;
       try {
         const parsed = JSON.parse(await file.text());
+        prepareLayout(parsed);
         workspace.applyState(parsed);
         workspace.toast('已成功恢复画线标注与工作区状态', 'success');
       } catch (err) {
@@ -509,9 +507,9 @@ export function mountStrategyDrawer(
         <thead>
           <tr>
             <th>编号</th>
-            <th>入场时间 (UTC)</th>
+            <th>入场时间 (德国)</th>
             <th>入场价</th>
-            <th>出场时间 (UTC)</th>
+            <th>出场时间 (德国)</th>
             <th>出场价</th>
             <th>仓位 / 出场类型</th>
             <th>收益率</th>
@@ -553,14 +551,8 @@ export function mountStrategyDrawer(
       if (!data?.bars) return '';
       return `<div class="tv-info-line">${timeframeLabel(tf)}: ${data.bars.toLocaleString()} 根 (${escapeHtml(data.startUtc.slice(0, 10))} ~ ${escapeHtml(data.endUtc.slice(0, 10))})</div>`;
     }).join('');
-    const es = manifest?.es?.timeframes;
-    const esCoverage = ['1D', '60', '15', '5'].map((tf) => {
-      const data = es?.[tf];
-      if (!data?.bars) return '';
-      return `<div class="tv-info-line">${timeframeLabel(tf)}: ${data.bars.toLocaleString()} 根 (${escapeHtml(data.startUtc.slice(0, 10))} ~ ${escapeHtml(data.endUtc.slice(0, 10))})</div>`;
-    }).join('');
-
     return `
+      <div class="tv-info-card" data-layouts></div>
       <div class="tv-sync-line" role="status"><span data-sync-text>${escapeHtml(syncText)}</span>
         ${import.meta.env.DEV ? '<span>前台每分钟检查 · 回放暂停同步</span>' : ''}</div>
       <div class="tv-info-grid">
@@ -585,7 +577,7 @@ export function mountStrategyDrawer(
             return `<div class="tv-info-line">${timeframeLabel(tf)}: ${f.bars.toLocaleString()} 根 (${escapeHtml(f.startUtc.slice(0, 10))} ~ ${escapeHtml(f.endUtc.slice(0, 10))})</div>`;
           }).join('') : '<div class="tv-info-line">暂无黄金档案</div>'}
           ${gold ? `<div class="tv-info-line">历史分时：rescoto · CC0。${escapeHtml(gold.dailyFrom.slice(0, 10))} 起日线由新浪 XAU 续接，不补造分时或成交量。</div>
-          <div class="tv-info-line tv-quote">${quote ? `Swissquote 买 / 卖 ${quote.bid} / ${quote.ask} · ${escapeHtml(quote.time)}` : '未取得 Swissquote 报价'}（不合成 K 线）</div>
+          <div class="tv-info-line tv-quote">${quote ? `Swissquote 买 / 卖 ${quote.bid} / ${quote.ask} · ${germanTime(Date.parse(quote.time))}` : '未取得 Swissquote 报价'}（不合成 K 线）</div>
           <div class="tv-era-buttons">
             <button class="tv-btn-secondary" data-era="xau-1D">黄金日线</button>
             <button class="tv-btn-secondary" data-era="xau-60">历史 1h</button>
@@ -605,23 +597,16 @@ export function mountStrategyDrawer(
           </div>
         </div>
         <div class="tv-info-card">
-          <h4>ES1! 标普期货数据源说明 (CME ES=F)</h4>
-          ${esCoverage || '<div class="tv-info-line">暂无 ES 数据清单，运行 python scripts\\fetch_btc_history.py --es-only</div>'}
-          <div class="tv-info-line">其余周期由更短的 K 线合成。Yahoo 只提供最近 60 天的 5 分钟线和 730 天的 1 小时线，更早的分钟线需另行导入。</div>
-          <div class="tv-info-line" style="color:#f59e0b;margin-top:4px;">ES 为延迟历史档案，不含 CME 实时行情。</div>
-          <div class="tv-era-buttons">
-            <button class="tv-btn-secondary" data-era="es-1d">切到 CME:ES1! 日线</button>
-            <button class="tv-btn-secondary" data-era="es-60">切到 CME:ES1! 1H</button>
-            <button class="tv-btn-secondary" data-era="es-5">切到 CME:ES1! 5m</button>
-          </div>
+          <h4>SPX · 盘中现货 / 盘外 ES</h4>
+          <div class="tv-info-line">淡紫色为美股常规时段。分时图盘外显示 ES 原价，切换时可能跳空。经典 MACD 使用 ES，缺少 ES 的早期区间仅显示现货。日线及以上主图使用 SPX。2024-01-02 起，分钟档案来自 thillsss / SPX-MES-VIX-data，近期和日线来自 Yahoo。2024-05-30 缺 77 分钟，2026-02-23 缺 5 分钟，未插值。</div>
+          <button class="tv-btn-secondary" data-spx-full>加载当前周期至 2024 年（SPX）</button><div class="tv-info-line" data-spx-result role="status"></div>
         </div>
         <div class="tv-info-card">
-          <h4>QQQ / SPY · 币安代币化美股 ETF</h4>
-          <div class="tv-info-line">QQQBUSDT 自 2026-06-30、SPYBUSDT 自 2026-07-07 起，1m 到 1d 全部来自币安现货。24/7 交易，实时更新，无需服务器。</div>
+          <h4>QQQ · 币安代币化美股 ETF</h4>
+          <div class="tv-info-line">QQQBUSDT 自 2026-06-30 起，1m 到 1d 全部来自币安现货。24/7 交易，实时更新，无需服务器。</div>
           <div class="tv-info-line" style="color:#f59e0b;margin-top:4px;">代币价格跟踪 ETF，不是交易所成交价；流动性薄，许多 1 分钟 K 线开高低收相同（该分钟无成交）。没有 2022 年数据。</div>
           <div class="tv-era-buttons">
             <button class="tv-btn-secondary" data-era="stock-QQQBUSDT">切到 QQQ 1m</button>
-            <button class="tv-btn-secondary" data-era="stock-SPYBUSDT">切到 SPY 1m</button>
           </div>
         </div>
         <div class="tv-info-card">
@@ -643,16 +628,18 @@ export function mountStrategyDrawer(
     if (activeTab === 'tester') bodyHtml = renderTesterTab();
     else if (activeTab === 'trades') bodyHtml = renderTradesTab();
     else if (activeTab === 'editor') bodyHtml = renderEditorTab();
+    else if(activeTab==='layouts') bodyHtml='<div class="tv-info-card" data-layouts></div>';
     else bodyHtml = renderDataTab();
 
     container.classList.toggle('collapsed', collapsed);
     container.innerHTML = `
       <div class="tv-drawer-header">
         <div class="tv-drawer-tabs">
-          <button class="tv-tab-btn ${activeTab === 'tester' ? 'active' : ''}" data-tab="tester">策略测试器 (EMA21 vs EMA26)</button>
-          <button class="tv-tab-btn ${activeTab === 'trades' ? 'active' : ''}" data-tab="trades">交易列表</button>
-          <button class="tv-tab-btn ${activeTab === 'editor' ? 'active' : ''}" data-tab="editor">Pine 编辑器</button>
-          <button class="tv-tab-btn ${activeTab === 'data' ? 'active' : ''}" data-tab="data">全历史数据 & 标注</button>
+          <button class="tv-tab-btn ${activeTab === 'layouts' ? 'active' : ''}" data-tab="layouts">布局</button>
+          <button class="tv-tab-btn ${activeTab === 'tester' ? 'active' : ''}" data-tab="tester" aria-label="策略测试器 (EMA21 vs EMA26)"><span class="wide-tab">策略测试器 (EMA21 vs EMA26)</span><span class="small-tab">策略</span></button>
+          <button class="tv-tab-btn ${activeTab === 'trades' ? 'active' : ''}" data-tab="trades" aria-label="交易列表"><span class="wide-tab">交易列表</span><span class="small-tab">交易</span></button>
+          <button class="tv-tab-btn ${activeTab === 'editor' ? 'active' : ''}" data-tab="editor" aria-label="Pine 编辑器"><span class="wide-tab">Pine 编辑器</span><span class="small-tab">Pine</span></button>
+          <button class="tv-tab-btn ${activeTab === 'data' ? 'active' : ''}" data-tab="data" aria-label="全历史数据 & 标注"><span class="wide-tab">全历史数据 & 标注</span><span class="small-tab">数据</span></button>
         </div>
         <div class="tv-drawer-header-right">
           <span class="tv-status-pill"></span>
@@ -775,7 +762,23 @@ export function mountStrategyDrawer(
       });
     }
 
+    if (activeTab==='layouts'||activeTab==='data') mountLayouts(container.querySelector<HTMLElement>('[data-layouts]')!,workspace);
     if (activeTab === 'data') {
+      container.querySelector('[data-spx-full]')?.addEventListener('click',async()=>{
+        const cell=workspace.active;
+        const result=container.querySelector<HTMLElement>('[data-spx-result]')!;
+        result.textContent='正在载入历史分钟档案…';
+        const timeframe=cell.timeframe.endsWith('S')?'1':cell.timeframe;
+        const depth=Math.ceil((Date.now()-Date.UTC(2024,0,1))/86400000)*Math.ceil(390/(Number(timeframe)||390));
+        try {
+          await cell.chart.setMarket({symbol:'CBOE:SPX',timeframe,bars:depth});
+          await cell.chart.historyComplete();
+          const first=cell.chart.replay.bounds?.first;
+          if(cell.chart.market.symbol!=='CBOE:SPX'||!first) throw Error();
+          result.textContent='已加载至 '+new Date(first).toISOString().slice(0,10)+'。可在回放日历中定位日期。';
+          cell.chart.setVisibleRange({from:Math.max(first,Date.UTC(2024,0,1)),to:Date.now()});
+        } catch {result.textContent='SPX 历史加载失败';}
+      });
       container.querySelectorAll<HTMLButtonElement>('[data-era]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const era = btn.dataset.era;
@@ -790,12 +793,6 @@ export function mountStrategyDrawer(
             workspace.active.setSymbol('CME:NQ1!');
             workspace.active.setTimeframe(tf);
             workspace.toast(`已切换到 CME:NQ1! ${timeframeLabel(tf)}`, 'info');
-          } else if (era === 'es-1d') jumpToEra('CME:ES1!', '1D', '2026-01-01T00:00:00Z', new Date().toISOString(), 'CME ES1! 日线');
-          else if (era === 'es-60' || era === 'es-5') {
-            const tf = era === 'es-5' ? '5' : '60';
-            workspace.active.setSymbol('CME:ES1!');
-            workspace.active.setTimeframe(tf);
-            workspace.toast(`已切换到 CME:ES1! ${timeframeLabel(tf)}`, 'info');
           } else if (era?.startsWith('stock-')) {
             workspace.active.setSymbol(`BINANCE:${era.slice(6)}`);
             workspace.active.setTimeframe('1');
@@ -838,7 +835,7 @@ export function mountStrategyDrawer(
   return {
     scheduleRefresh,
     setFeedStatus(status: LiveFeedStatus, detail: string) {
-      if (status !== 'delayed') feedStatus = { status, detail };
+      if (status !== 'delayed' || / CES?T$/.test(detail)) feedStatus = { status, detail };
       showStatus();
     },
     refreshBacktest,

@@ -26,3 +26,9 @@ export function chartClock(timeZone: string) {
 
   return { offset, format, parse };
 }
+
+export const berlin=chartClock('Europe/Berlin');
+export function germanTime(time:number){
+  const suffix=berlin.offset(time)===7200000?'CEST':'CET';
+  return berlin.format(time).slice(5,16).replace('T',' ')+' '+suffix;
+}

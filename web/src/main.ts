@@ -1,3 +1,5 @@
+import { linkLevels } from './ui/globalLines';
+import { prepareLayout } from './ui/layouts';
 import './styles/tv-style.css';
 
 import { registerLocale, registerTheme } from '@luxalgo/vela';
@@ -7,7 +9,9 @@ import { decodeState, encodeState, memoryStorageAdapter, registerLayout, VelaWor
 import { localStorageAdapter } from '@luxalgo/vela/widget';
 import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 
-import { FullHistoryProvider, TIMEFRAMES, type LiveFeedStatus } from './providers/fullHistoryProvider';
+import { esByFrame } from './providers/spxComposite';
+import { isLocalSpxAvailable } from './providers/ibkrSpx';
+import { FullHistoryProvider, normalizeTimeframe, TIMEFRAMES, type LiveFeedStatus } from './providers/fullHistoryProvider';
 import { PRICE_EMA, STRATEGY_PRESETS } from './strategies/presets';
 import { tvDarkTheme, tvLightTheme } from './theme/tvTheme';
 import { mountChartReplay } from './ui/chartReplay';
@@ -72,9 +76,9 @@ function chartBackend(): 'auto' | 'canvas2d' {
 const params = new URLSearchParams(location.search);
 const practice = params.get('replay') === '5';
 const markets: Record<string, string> = {
-  'NQ1!': 'CME:NQ1!', 'ES1!': 'CME:ES1!', XAUUSD: 'SPOT:XAUUSD', ETHUSDT: 'BINANCE:ETHUSDT',
-  QQQBUSDT: 'BINANCE:QQQBUSDT', SPYBUSDT: 'BINANCE:SPYBUSDT',
-  SOLUSDT: 'BINANCE:SOLUSDT', BNBUSDT: 'BINANCE:BNBUSDT',
+  SPX: 'CBOE:SPX', 'ES1!': 'CME:ES1!', ES: 'CME:ES1!',
+  'NQ1!': 'CME:NQ1!', XAUUSD: 'SPOT:XAUUSD',
+  QQQBUSDT: 'BINANCE:QQQBUSDT',
 };
 const ticker = params.get('market') ?? '';
 const practiceSymbol = Object.hasOwn(markets, ticker) ? markets[ticker] : 'BTC:BTCUSDT';
@@ -90,6 +94,21 @@ const previousOverlay = STRATEGY_PRESETS.find(p => p.id === 'ema21-52')!.name;
 // Beyond one ~10k-bar chunk Vela paints the recent window first, then backfills older bars
 // backward in bounded ranged requests while the chart stays interactive.
 const HISTORY_BARS = 20_000;
+class MarketPineEngine extends PineWorkerEngine {
+  override execute(...[req,handlers]:Parameters<PineWorkerEngine['execute']>){
+    if(!isLocalSpxAvailable() && req.market.symbol.split(':').pop()==='SPX' && req.prepared.meta.title.startsWith('MACD 经典副图')){
+      const tf=normalizeTimeframe(req.market.timeframe);
+      const getBars=()=>{
+        const source=req.getBars?.()??req.bars;
+        const map=esByFrame.get(tf);
+        if(!map) return [];
+        return source.map(b=>map.get(b.time)).filter(b=>b!==undefined);
+      };
+      return super.execute({...req,bars:getBars(),getBars},handlers);
+    }
+    return super.execute(req,handlers);
+  }
+}
 const workspace = new VelaWorkspace(velaRoot, {
   layout: '1',
   symbol: 'BTC:BTCUSDT',
@@ -107,13 +126,14 @@ const workspace = new VelaWorkspace(velaRoot, {
   },
   upColor: '#089981',
   downColor: '#F23645',
-  volume: true,
+  volume: false,
   statusline: true,
   watermark: true,
   bottombar: true,
   sidebar: false,
   topbar: { right: ['actions', 'alerts', 'screenshot', 'fullscreen'] },
   drawingToolbar: true,
+  sync: { drawings:true },
   persist: 'macd-tv-supercharts-v1',
   timeframes: TIMEFRAMES,
   storage: {
@@ -121,8 +141,17 @@ const workspace = new VelaWorkspace(velaRoot, {
     get(key) {
       const raw = storage.get(key);
       const saved = typeof raw === 'string' ? decodeState(raw) : null;
+      if (saved) {
+        prepareLayout(saved);
+        if (!saved.ext?.volumeOptIn) {
+          for (const cell of saved.charts ?? []) {
+            if (cell.indicators) cell.indicators.natives=cell.indicators.natives.filter(n=>(typeof n==='string'?n:n.type)!=='volume');
+          }
+          saved.ext={...saved.ext,volumeOptIn:true};
+        }
+      }
       if (saved?.ext?.tvPriceEmaInitialized) {
-        if (practice || saved.ext.tvHistoryBars === HISTORY_BARS) return raw;
+        if (practice || saved.ext.tvHistoryBars === HISTORY_BARS) return encodeState(saved);
         // One-time migration: saved charts still ask for the old 2000-bar window.
         return encodeState({
           ...saved,
@@ -142,7 +171,7 @@ const workspace = new VelaWorkspace(velaRoot, {
           id: `c${i + 1}`, symbol: practiceSymbol, timeframe, bars: 2000,
         })) : [],
         ...saved,
-        ext: { ...saved?.ext, tvTimeframesInitialized: true, tvPriceEmaInitialized: true, tvHistoryBars: HISTORY_BARS },
+        ext: { ...saved?.ext, volumeOptIn: true, tvTimeframesInitialized: true, tvPriceEmaInitialized: true, tvHistoryBars: HISTORY_BARS },
         // Vela omits an empty favorites array, including when the user removed the last star.
         timeframeFavorites: saved?.ext?.tvTimeframesInitialized ? saved.timeframeFavorites
           : saved?.timeframeFavorites ?? TIMEFRAMES.filter((tf) => tf !== '1W' && tf !== '1M'),
@@ -153,7 +182,7 @@ const workspace = new VelaWorkspace(velaRoot, {
     archive: () => fullHistoryProvider,
   },
   engines: {
-    pine: () => new PineWorkerEngine(),
+    pine: () => new MarketPineEngine(),
   },
   indicators: [
     { ...PRICE_EMA, language: 'pine', enabled: true },
@@ -162,6 +191,17 @@ const workspace = new VelaWorkspace(velaRoot, {
     })),
   ],
 });
+function bindSession(cell:typeof workspace.active){
+  const sync=()=>cell.host.toggleAttribute('data-spx-session',cell.chart.market.symbol?.split(':').pop()==='SPX');
+  sync();
+  cell.chart.on('load:start',sync);
+  cell.chart.on('market:changed',sync);
+}
+workspace.setTimezone('Europe/Berlin');
+workspace.cells().forEach(bindSession);
+workspace.on('cell:created',({id})=>{const cell=workspace.cell(id);if(cell)bindSession(cell);});
+workspace.sync.set('drawings', true);
+linkLevels(workspace);
 mountChartToolbar(workspace);
 mountChartReplay(workspace, practice, () => drawerCtrl?.scheduleRefresh());
 

@@ -1,3 +1,4 @@
+import { cashDays, cashHours } from '../providers/spxComposite.ts';
 import { NativeRenderer, registerRendererLayer, type CrosshairEvent, type VelaTheme } from '@luxalgo/vela';
 import { chartClock, DAY } from './chartClock.ts';
 
@@ -25,10 +26,12 @@ function sameReadout(prev: CrosshairEvent, next: CrosshairEvent): boolean {
 }
 
 export class TvRenderer extends NativeRenderer {
+  isSpx=()=>false;
   private timeGridVisible = true;
   private capturing = false;
 
   override mount(container: HTMLElement, theme: VelaTheme): void {
+    this.isSpx=()=>!!container.closest('[data-spx-session]');
     super.mount(container, theme);
     super.applyConfig({ grid: { vertLines: { visible: false } } });
     this.setNativeData(LAYER, this);
@@ -111,8 +114,21 @@ registerRendererLayer({
         }
 
         const { grid, timeScale } = data.getConfig();
-        if (!grid.vertLines.visible || !data.readFeature('gridlines')) return;
+
         const { from, to } = coords.visibleTimeRange();
+        if(data.isSpx() && coords.barInterval<DAY){
+          ctx.fillStyle='rgba(190, 156, 255, 0.145)';
+          const half=coords.pxPerBar()/2;
+          for(let d=Math.floor(from/DAY)*DAY;d<=to;d+=DAY){
+            if(!cashDays.has(d))continue;
+            const {start,end}=cashHours(d);
+            if(end<from || start>to)continue;
+            const x=coords.timeToX(start)-half;
+            const right=coords.timeToX(end)-half;
+            if(right>x)ctx.fillRect(x*coords.dpr,0,(right-x)*coords.dpr,canvas.height);
+          }
+        }
+        if (!grid.vertLines.visible || !data.readFeature('gridlines')) return;
         const bars = Math.max(1, Math.round(GRID_WIDTH / coords.pxPerBar()));
         const step = bars * coords.barInterval;
         let offset = 0;

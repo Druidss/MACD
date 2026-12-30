@@ -813,3 +813,34 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #434651;
 }
+.tv-app-shell { height:100dvh; padding-bottom:env(safe-area-inset-bottom); }
+@media(max-width:760px), (max-height:500px) {
+  .tv-chart-stage { min-height:0; }
+  .tv-bottom-drawer { height:44dvh; max-height:60dvh; }
+  .tv-bottom-drawer.collapsed { height:44px!important; }
+  .tv-drawer-header { height:44px; padding:0 5px; }
+  .tv-tab-btn { flex:none; font-size:12px; padding-inline:9px; }
+  .tv-drawer-header-right { flex:none; }
+  .tv-drawer-body { overflow:auto; overscroll-behavior:contain; }
+  .vela-widget-topbar { overflow-x:auto; scrollbar-width:none; }
+  .tv-info-card { min-width:0; overflow-wrap:anywhere; }
+  .tv-drawer-resizer { touch-action:none; }
+}
+.small-tab { display:none; }
+@media(max-width:600px) {
+  .wide-tab, .tv-drawer-header .vela-bb-clock, .tv-drawer-header .vela-bb-sep { display:none; }
+  .small-tab { display:inline; }
+  .tv-drawer-header .vela-bb-tz { min-width:0; width:auto; padding-inline:4px; }
+  .tv-tab-btn { padding-inline:7px; }
+  .tv-drawer-header .vela-widget-bottombar { gap:0; }
+}
+@media(max-width:375px) {
+  .tv-drawer-header .vela-bb-session { display:none; }
+}
+.layout-controls { display:flex; flex-wrap:wrap; gap:8px; margin-block:8px; }
+.layout-controls :is(input,select) { background:#151c2a; color:inherit; border:1px solid #38445b; border-radius:5px; padding:7px; min-width:0; max-width:100%; flex:1 1 140px; }
+[data-five].has-layout::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:6px; background:#49cda6; vertical-align:middle; }
+@media(max-width:600px) {
+  .layout-controls button { min-height:38px; }
+  .tv-tab-btn[data-tab="layouts"] { color:#91b7ff; }
+}

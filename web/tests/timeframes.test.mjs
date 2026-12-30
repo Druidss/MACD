@@ -293,13 +293,56 @@ test('archives page backward in contiguous chunks until the oldest bar', async (
   assert.deepEqual(await provider.getBars('ES1!', '5', { to, limit: 1000 }), []);
 });
 
-test('tokenized QQQ and SPY are listed as 24/7 Binance stocks that open on 1m', async () => {
+test('only tokenized QQQ is listed as a Binance stock that opens on 1m', async () => {
   const provider = new FullHistoryProvider();
   const listed = (await provider.listSymbols()).filter(({ type }) => type === 'stock');
-  assert.deepEqual(listed.map(({ ticker }) => ticker), ['QQQBUSDT', 'SPYBUSDT']);
+  assert.deepEqual(listed.map(({ ticker }) => ticker), ['QQQBUSDT']);
   const info = await provider.getSymbolInfo('qqqbusdt');
   assert.equal(info.type, 'stock');
   assert.equal(info.session, '24x7');
   assert.equal(info.timeframes.default, '1');
-  assert.equal((await provider.getSymbolInfo('ETHUSDT')).timeframes.default, '60');
+  assert.deepEqual((await provider.listSymbols()).map(s=>s.ticker).sort(), ['BTCUSDT','ES1!','NQ1!','QQQBUSDT','SPX','XAUUSD']);
+});
+import { composeSpx, cashHours } from '../src/providers/spxComposite.ts';
+
+test('SPX switches prices at the bell but its MACD inputs stay on ES',()=>{
+  const day=Date.UTC(2026,11,28);
+  const {start,end}=cashHours(day);
+  assert.equal(start,day+870*60000);
+  const bar=(time,close)=>({time,open:close,high:close,low:close,close,volume:1});
+  const times=[start-60000,start,end-60000,end];
+  const es=times.map((time,i)=>bar(time,6000+i));
+  const result=composeSpx([bar(start,5950),bar(end-60000,5951)],es,1,1);
+  assert.deepEqual(result.price.map(b=>b.close),[6000,5950,5951,6003]);
+  assert.deepEqual(result.futures,es);
+  assert.equal(cashHours(Date.UTC(2026,6,6)).start,Date.UTC(2026,6,6,13,30));
+  const half=cashHours(Date.UTC(2026,11,24));
+  assert.equal(half.end,Date.UTC(2026,11,24,18));
+  const result2=composeSpx([bar(half.start,5950)],[bar(half.start,6000),bar(half.end,6010)],5,5);
+  assert.deepEqual(result2.price.map(b=>b.close),[5950,6010]);
+});
+import { shareSavedLines } from '../src/ui/globalLines.ts';
+test('old layouts share price and time lines only within a symbol',()=>{
+  const h={id:'a',type:'hline',paneId:'price',anchors:[{time:100,price:20}]};
+  const v={id:'b',type:'vline',paneId:'price',anchors:[{time:200,price:10}]};
+  const cell=(symbol,...drawings)=>({symbol,drawings:{version:1,drawings}});
+  const state={charts:[cell('BTC:BTCUSDT',h),cell('BTCUSDT',v),cell('CBOE:SPX')]};
+  shareSavedLines(state);
+  shareSavedLines(state);
+  assert.deepEqual(state.charts.map(c=>c.drawings.drawings.map(d=>d.type)),[['hline','vline'],['hline','vline'],[]]);
+});
+import { prepareLayout } from '../src/ui/layouts.ts';
+test('ES five-panel layouts retain their own symbol, timeframes and drawings',()=>{
+  const charts=['6D','1D','720','360','180'].map((timeframe,i)=>({id:'c'+i,symbol:i?'CME:ES1!':'ES=F',timeframe,drawings:{version:1,drawings:[{id:'one',type:'hline',anchors:[{time:123,price:6000}]}]}}));
+  prepareLayout({layout:'five-replay',charts});
+  assert.ok(charts.every(c=>c.symbol==='CME:ES1!'&&c.drawings.drawings[0].anchors[0].price===6000));
+  assert.deepEqual(charts.map(c=>c.timeframe),['6D','1D','720','360','180']);
+});
+import { germanTime } from '../src/ui/chartClock.ts';
+test('German quote times and restored layouts follow Berlin DST',()=>{
+  assert.equal(germanTime(Date.UTC(2026,0,2,14,30)),'01-02 15:30 CET');
+  assert.equal(germanTime(Date.UTC(2026,6,2,13,30)),'07-02 15:30 CEST');
+  const state={timezone:'Etc/UTC',charts:[]};
+  prepareLayout(state);
+  assert.equal(state.timezone,'Europe/Berlin');
 });

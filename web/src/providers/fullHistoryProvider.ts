@@ -1,6 +1,8 @@
+import { composeSpx, esByFrame } from './spxComposite.ts';
 import { DataUnavailableError, timeframeToMs } from '@luxalgo/vela';
 import type { BarRange, DataProvider, OHLCV, SymbolDescriptor, SymbolInfo } from '@luxalgo/vela';
-import { chartClock, DAY } from '../ui/chartClock.ts';
+import { chartClock, DAY, germanTime } from '../ui/chartClock.ts';
+import { getSpxBars, isSpx, isLocalSpxAvailable, SPX_TIMEFRAMES } from './ibkrSpx.ts';
 
 interface Coverage {
   bars: number;
@@ -54,7 +56,6 @@ const BINANCE_WS_HOSTS = [
 // many minutes have no trade, so those bars are flat. Prices track the ETF, not an exchange print.
 const BINANCE_TOKENIZED: Record<string, string> = {
   QQQBUSDT: 'QQQ 纳指 100 ETF · 币安代币化 · 24/7 · 2026-06-30 起',
-  SPYBUSDT: 'SPY 标普 500 ETF · 币安代币化 · 24/7 · 2026-07-07 起',
 };
 
 export const TIMEFRAMES = [
@@ -138,7 +139,7 @@ export function nqSessionEnd(open: number): number {
 }
 
 // CME closes at 17:00 NY. A 90m session ends in a 30m slot, an 18h session in a 5h slot.
-function nqSessionBars(source: OHLCV[], tf: string, base: string): OHLCV[] {
+function nqSessionBars(source: OHLCV[], tf: string, base: string, delayed = false): OHLCV[] {
   const span = timeframeToMs(tf), step = timeframeToMs(base);
   const out: OHLCV[] = [];
   let day = -1, offset = 0, next = -1, end = -1;
@@ -167,7 +168,7 @@ function nqSessionBars(source: OHLCV[], tf: string, base: string): OHLCV[] {
       current = undefined;
     }
     next = t + step;
-    if (current && (next === end || (bar === source.at(-1) && Date.now() < end))) out.push(current);
+    if (current && (next === end || (bar === source.at(-1) && (delayed || Date.now() < end)))) out.push(current);
   }
   return out;
 }
@@ -546,8 +547,144 @@ export function archiveStart(ticker: string, timeframe: string): number | undefi
 }
 
 // Calendar replay can look behind the loaded window without paging through a live-only feed.
+
+function spxSession(raw: OHLCV[], minutes:number) {
+  const session: OHLCV[]=[];
+  let day=-1, start=0;
+  for(const bar of raw) {
+    const d=Math.floor(bar.time/DAY);
+    if(d!==day){day=d;start=d*DAY+9.5*HOUR-ny.offset(bar.time);}
+    if(bar.time<start || bar.time>=start+6.5*HOUR) continue;
+    const time=bar.time-(bar.time-start)%(minutes*60000);
+    const prev=session.at(-1);
+    if(prev?.time===time) {
+      prev.high=Math.max(prev.high,bar.high);
+      prev.low=Math.min(prev.low,bar.low);
+      prev.close=bar.close;
+    } else session.push({...bar,time});
+  }
+  return session;
+}
+
+async function spxHistory(tf:string) {
+  const minute=await cachedBars(baseCache,'SPX:1',()=>loadTupleDataset('spx/SPX_1m.json.gz',true));
+  return tf==='1'?minute:derivedBars(minute,tf,()=>spxSession(minute,Number(tf)));
+}
+
+function useYahoo(ticker: string, tf: string) {
+  return typeof location !== 'undefined' && !isLocalSpxAvailable() && !tf.endsWith('S') && (isSpx(ticker) || isCmeFuture(ticker));
+}
+
+type Snapshot = { asOf?: number; bars: OHLCV[]; detail: string; stale: boolean };
+const snapshots = new Map<string,{ at: number; pending: Promise<Snapshot> }>();
+function rawYahoo(ticker: string, tf: string): Promise<Snapshot> {
+  const symbol = isSpx(ticker) ? 'SPX' : isEs(ticker) ? 'ES' : 'NQ';
+  const key = symbol + ':' + tf;
+  const prior = snapshots.get(key);
+  if (prior && Date.now()-prior.at < 24000) return prior.pending;
+  const pending = (async () => {
+    const minutes = Number(tf);
+    const interval = !minutes ? '1d' : symbol==='SPX' ? '1m' : minutes % 60 === 0 ? '1h' : minutes % 5 === 0 ? '5m' : '1m';
+    const response = await fetch('/api/market?symbol='+symbol+'&interval='+interval,{cache:'no-store'});
+    if (!response.ok) throw Error('Yahoo HTTP '+response.status);
+    const {bars: rows, asOf} = await response.json() as {bars:number[][];asOf:number};
+    const raw: OHLCV[] = [];
+    const unit = interval === '1h' ? HOUR : interval === '5m' ? 300000 : 60000;
+    for (const [t,open,high,low,close,volume] of rows) {
+      // Yahoo appends a quote with a non-aligned timestamp. Keep the actual candle.
+      const offset = symbol === 'SPX' && unit === HOUR ? HOUR/2 : 0;
+      if (minutes && (t-offset)%unit) continue;
+      const time = minutes ? t : Math.floor((t+ny.offset(t)+(symbol!=='SPX'?6*HOUR:0))/DAY)*DAY;
+      if(raw.at(-1)?.time===time) raw.pop();
+      raw.push({time,open,high,low,close,volume});
+    }
+    let bars: OHLCV[];
+    if (!minutes) bars = tf==='1D' ? raw : resampleBars(raw,tf);
+    else if (symbol!=='SPX') bars = nqSessionBars(raw,tf,String(unit/60000),true);
+    else {
+      const history=await spxHistory(tf);
+      const tail=spxSession(raw,minutes);
+      const end=history.at(-1)?.time ?? 0;
+      // Preserve complete archived sessions. Replace only the open session and newer bars.
+      const cut=Math.floor(end/DAY)*DAY;
+      const recent=tail.filter(b=>b.time>=cut);
+      bars=history.concat(recent.filter(b=>b.time>end));
+      if(recent.length && recent[0].time<=end) {
+        let n=history.length;
+        while(n && history[n-1].time>=recent[0].time) n--;
+        bars=history.slice(0,n).concat(recent);
+      }
+    }
+    if(!bars.length) throw Error('暂无有效行情');
+    if(symbol!=='SPX'){
+      const archive=await getFullFuturesSeries(ticker,tf).catch(()=>[]);
+      bars=mergeSortedBars(archive.filter(b=>b.time<bars[0].time),bars);
+    }
+    const stale=response.headers.get('X-Stale')==='1' || Date.now()-asOf>30*60000;
+    const detail=symbol+' · '+(stale?'休市或缓存': 'Yahoo 延迟')+' · '+germanTime(asOf);
+    return {bars,detail,stale,asOf};
+  })().catch(async error=>{
+    if(prior) {
+      const old = await prior.pending.catch(()=>null);
+      if(old) return {...old,stale:true,detail:old.detail.replace('Yahoo 延迟','更新失败 · 缓存')};
+    }
+    if (symbol==='SPX') {
+      if(!Number(tf)) throw error;
+      return {bars:await spxHistory(tf),detail:'SPX · 更新失败 · 历史档案',stale:true};
+    }
+    return {bars:await getFullFuturesSeries(ticker,tf),detail:symbol+' · 更新失败 · 历史档案',stale:true};
+  });
+  snapshots.set(key,{at:Date.now(),pending});
+  return pending;
+}
+
+async function yahooSeries(ticker:string,tf:string):Promise<Snapshot>{
+  if(!isSpx(ticker)) return rawYahoo(ticker,tf);
+  const key='combined:'+tf;
+  const cached=snapshots.get(key);
+  if(cached && Date.now()-cached.at<24000) return cached.pending;
+  const pending=(async()=>{
+    const minutes=Number(tf);
+    const base=minutes%60===0?60:minutes%5===0?5:1;
+    const [spot,es,fine]=await Promise.all([
+      rawYahoo('SPX',minutes?'1':tf),
+      rawYahoo('ES1!',minutes?String(base):tf).catch(()=>null),
+      minutes && base===60 ? rawYahoo('ES1!','5').catch(()=>null) : null,
+    ]);
+    if(!es?.bars.length || es.detail.includes('历史档案') || spot.detail.includes('历史档案')){
+      esByFrame.delete(tf);
+      return {bars:minutes?derivedBars(spot.bars,tf,()=>spxSession(spot.bars,minutes)):spot.bars,stale:true,detail:'SPX · 数据异常 · 仅现货'};
+    }
+    let bars=spot.bars, futures=es.bars;
+    if(minutes){
+      const cutoff=Math.floor((es.asOf??Date.now())/60000)*60000;
+      const cash=spot.bars.filter(b=>b.time<=cutoff);
+      const combined=composeSpx(cash,es.bars,minutes,base);
+      // A 1h bar straddles the opening bell. Use finer bars where available.
+      if(fine?.bars.length && !fine.stale){
+        const recent=composeSpx(cash,fine.bars.filter(b=>b.time<=cutoff),minutes,5);
+        const firstFull=recent.price[1]?.time;
+        if(firstFull && recent.price.at(-1)!.time>=combined.price.at(-1)!.time){
+          combined.price=combined.price.filter(b=>b.time<firstFull).concat(recent.price.slice(1));
+        }
+      }
+      futures=combined.futures;
+      const first=combined.price[0].time;
+      const history=await spxHistory(tf);
+      const cut=history.findIndex(b=>b.time>=first);
+      bars=history.slice(0,cut<0?history.length:cut).concat(combined.price);
+    }
+    esByFrame.set(tf,new Map(futures.map(b=>[b.time,b])));
+    return {bars,stale:es.stale,detail:(minutes?'SPX 盘中 / ES 盘外':'SPX 日线')+' · MACD 用 ES · '+es.detail.split(' · ').slice(1).join(' · ')};
+  })();
+  snapshots.set(key,{at:Date.now(),pending});
+  return pending;
+}
+
 export function getArchiveBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> | null {
   const tf = normalizeTimeframe(timeframe);
+  if (useYahoo(ticker,tf)) return yahooSeries(ticker,tf).then(({bars})=>{archiveStarts.set(ticker+":"+tf,bars[0].time);return sliceRange(bars,range);});
+  if (isSpx(ticker)) return getSpxBars(tf).then(data => { if (data.bars.length) archiveStarts.set(`${ticker}:${tf}`, data.bars[0].time); return sliceRange(data.bars, range); });
   if (isGold(ticker)) return getGoldBars(ticker, tf, range);
   let source: Promise<OHLCV[]>;
   if (isCmeFuture(ticker)) {
@@ -603,11 +740,16 @@ export class FullHistoryProvider implements DataProvider {
 
   async listSymbols(): Promise<SymbolDescriptor[]> {
     return [
+      { ticker: 'SPX', prefix: 'CBOE', description: isLocalSpxAvailable() ? 'S&P 500 Cash Index · IBKR Gateway' : '盘中 SPX / 盘外 ES · MACD 使用 ES · 延迟', type: 'index' },
       {
         ticker: 'BTCUSDT',
         prefix: 'BTC',
         description: 'Bitcoin / USDT · 全历史 2010–至今 + Binance 实时',
         type: 'crypto',
+      },
+      {
+        ticker: 'ES1!', prefix: 'CME', type: 'futures',
+        description: 'ES 主连 · E-mini 标普 500 期货 · ES=F · 延迟行情',
       },
       {
         ticker: 'NQ1!',
@@ -616,34 +758,10 @@ export class FullHistoryProvider implements DataProvider {
         type: 'futures',
       },
       {
-        ticker: 'ES1!',
-        prefix: 'CME',
-        description: 'E-mini S&P 500 Futures (ES=F · 2026 年起 · 5 分钟 / 小时 / 日线 · 延迟档案)',
-        type: 'futures',
-      },
-      {
         ticker: 'XAUUSD',
         prefix: 'SPOT',
         description: '黄金现货 / 美元 · Gold Spot · 历史分时与日线',
         type: 'forex',
-      },
-      {
-        ticker: 'ETHUSDT',
-        prefix: 'BINANCE',
-        description: 'Ethereum / USDT · Binance 实时',
-        type: 'crypto',
-      },
-      {
-        ticker: 'SOLUSDT',
-        prefix: 'BINANCE',
-        description: 'Solana / USDT · Binance 实时',
-        type: 'crypto',
-      },
-      {
-        ticker: 'BNBUSDT',
-        prefix: 'BINANCE',
-        description: 'BNB / USDT · Binance 实时',
-        type: 'crypto',
       },
       ...Object.entries(BINANCE_TOKENIZED).map(([ticker, description]) => ({
         ticker, prefix: 'BINANCE', description, type: 'stock',
@@ -653,6 +771,9 @@ export class FullHistoryProvider implements DataProvider {
 
   async getSymbolInfo(ticker: string): Promise<SymbolInfo> {
     const clean = ticker.toUpperCase();
+    if (isSpx(clean)) {
+      return { ticker: 'SPX', description: 'S&P 500 cash index', exchange: 'CBOE', type: 'index', timezone: 'America/New_York', session: isLocalSpxAvailable()?'0930-1600':'24x7', currency: 'USD', mintick: 0.01, volume: false, timeframes: { finest: '1', default: '60', list: SPX_TIMEFRAMES } };
+    }
     if (isGold(clean)) {
       return {
         ticker: 'XAUUSD', description: 'Gold Spot / USD', exchange: 'SPOT', type: 'forex',
@@ -662,7 +783,7 @@ export class FullHistoryProvider implements DataProvider {
     }
     const futures = futuresMarket(clean);
     if (futures) {
-      const { list } = await futuresArchives(futures);
+      const list = useYahoo(clean,'1') ? SPX_TIMEFRAMES : (await futuresArchives(futures)).list;
       return {
         ticker: futures === 'es' ? 'ES1!' : 'NQ1!',
         description: futures === 'es'
@@ -724,6 +845,20 @@ export class FullHistoryProvider implements DataProvider {
   async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
     const clean = ticker.toUpperCase();
     const tf = normalizeTimeframe(timeframe);
+    if (useYahoo(clean,tf)) {
+      const data=await yahooSeries(clean,tf).catch(error=>{
+        this.onStatus?.('offline',clean+' · Yahoo 暂不可用');
+        throw error;
+      });
+      this.onStatus?.(data.stale?'offline':'delayed',data.detail);
+      archiveStarts.set(clean+':'+tf,data.bars[0].time);
+      return sliceRange(data.bars,range);
+    }
+    if (isSpx(clean)) {
+      const data = await getSpxBars(tf);
+      this.onStatus?.(data.stale ? 'offline' : 'rest', 'SPX · IBKR Gateway · ' + (data.stale ? 'STALE' : data.quoteMode === 'live' ? 'LIVE' : data.quoteMode ?? 'delay unverified') + ' · ' + data.fetchedAt);
+      return sliceRange(data.bars, range);
+    }
     if (!isCmeFuture(clean) && !isGold(clean) && !TIMEFRAMES.includes(tf)) {
       throw new DataUnavailableError({
         reason: 'timeframe',
@@ -743,6 +878,53 @@ export class FullHistoryProvider implements DataProvider {
     const clean = ticker.toUpperCase();
     const tf = normalizeTimeframe(timeframe);
     const label = `${clean} ${timeframeLabel(tf)}`;
+    if (useYahoo(clean,tf)) {
+      let closed=false, busy=false, timer=0, lastTime=0;
+      const poll=async()=>{
+        if(closed || busy || document.hidden) return;
+        busy=true;
+        clearTimeout(timer);
+        try {
+          const data=await yahooSeries(clean,tf);
+          if(closed) return;
+          this.onStatus?.(data.stale?'offline':'delayed',data.detail);
+          const latest=data.bars.at(-1);
+          if(latest && !(data.stale && data.detail.includes('历史档案'))){
+            let i=data.bars.length-1;
+            while(i>0 && lastTime && data.bars[i-1].time>=lastTime) i--;
+            for(;i<data.bars.length;i++) if(data.bars[i].time>=lastTime) onBar(data.bars[i]);
+            lastTime=Math.max(lastTime,latest.time);
+          }
+        } catch {
+          if(!closed) this.onStatus?.('offline',label+' · 更新失败，正在重试');
+        } finally {
+          busy=false;
+          if(!closed) timer=window.setTimeout(poll,30000);
+        }
+      };
+      document.addEventListener('visibilitychange',poll);
+      void poll();
+      return ()=>{ closed=true; clearTimeout(timer); document.removeEventListener('visibilitychange',poll); };
+    }
+    if (isSpx(clean)) {
+      let closed = false, timer: number | undefined, previousTime: number | undefined;
+      const poll = async () => {
+        if (closed) return;
+        try {
+          const data = await getSpxBars(tf);
+          if(closed) return;
+          const previous = data.bars.at(-2), last = data.bars.at(-1);
+          this.onStatus?.(data.stale ? 'offline' : 'rest', label + ' · IBKR Gateway · ' + (data.stale ? 'STALE' : data.quoteMode === 'live' ? 'LIVE' : data.quoteMode ?? 'delay unverified') + ' · ' + data.fetchedAt);
+          if (previous && previous.time === previousTime) onBar(previous);
+          if (last) { onBar(last); previousTime=last.time; }
+        } catch (e) {
+          if (!closed) this.onStatus?.('offline', label + ' · Gateway offline: ' + String(e));
+        }
+        if (!closed) timer = window.setTimeout(poll, 30000);
+      };
+      void poll();
+      return () => { closed=true; if(timer!==undefined) window.clearTimeout(timer); };
+    }
     if (isGold(clean)) {
       this.onStatus?.('delayed', `${label} · ${goldBase(tf) === '1D' ? '现货日线 · 新浪' : '历史分时 · 非实时'}`);
       return () => {};

@@ -72,6 +72,7 @@ export default defineConfig({
     },
   },
   server: {
+    proxy: { '/api/ibkr': { target: 'http://127.0.0.1:8765', changeOrigin: true } },
     // The refresh control updates the affected charts in place; an HMR reload would lose replay.
     watch: { ignored: [`${normalizePath(publicDir)}/**`] },
     fs: {
