@@ -5,8 +5,7 @@ import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 // Vela's state document keeps indicators but not pane heights, and a separator drag
 // schedules no save. Keep the heights in each chart's `ext` so they persist locally in
 // real time and travel with cloud-saved layouts.
-const KEY = 'macd.paneHeights';
-const FIVE_LAYOUT = 'five-replay';
+import { FIVE_LAYOUT, PANE_HEIGHTS_KEY as KEY } from './fiveGeometry.ts';
 // Five-panel views open with candles : MACD at 6 : 4 instead of Vela's 3 : 1.
 const FIVE_WEIGHTS = { price: 6, study: 4 };
 const VELA_WEIGHTS = { price: 3, study: 1 };
@@ -39,6 +38,7 @@ const pending = new WeakMap<Vela, SavedPane[]>();
 const applied = new WeakMap<Vela, Set<string>>();
 let shell: WidgetContext | undefined;
 let applying = false;
+const fiveInitialized = new WeakSet<Vela>();
 
 function setWeight(chart: Vela, paneId: string, weight: number) {
   applying = true;
@@ -65,12 +65,14 @@ function restoreSaved(chart: Vela) {
 
 // Untouched panes (still Vela's 3 : 1) of a five-panel view take the 6 : 4 default.
 function fiveDefault(workspace: VelaWorkspace, chart: Vela) {
-  if (workspace.layout.id !== FIVE_LAYOUT) return;
+  if (workspace.layout.id !== FIVE_LAYOUT || fiveInitialized.has(chart)) return;
+  if (pending.has(chart)) { fiveInitialized.add(chart); return; }
   const panes = describe(chart);
   const price = panes.find(p => p.study < 0)?.pane;
   const studies = panes.filter(p => p.study >= 0).map(p => p.pane);
-  if (!price || !studies.length || price.heightWeight !== VELA_WEIGHTS.price
-      || studies.some(p => p.heightWeight !== VELA_WEIGHTS.study)) return;
+  if (!price || !studies.length || price.heightWeight === undefined || studies.some(p => p.heightWeight === undefined)) return;
+  fiveInitialized.add(chart);
+  if (price.heightWeight !== VELA_WEIGHTS.price || studies.some(p => p.heightWeight !== VELA_WEIGHTS.study)) return;
   setWeight(chart, price.id, FIVE_WEIGHTS.price);
   for (const pane of studies) setWeight(chart, pane.id, FIVE_WEIGHTS.study);
 }

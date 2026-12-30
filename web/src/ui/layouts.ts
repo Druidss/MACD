@@ -1,4 +1,5 @@
 import { shareSavedLines } from './globalLines.ts';
+import { applyPendingFiveGeometry, layoutRequest as request, saveLayout } from './fiveGeometry.ts';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 
 type Layout = ReturnType<VelaWorkspace['getState']>;
@@ -18,6 +19,7 @@ export function prepareLayout(state:Layout) {
     const doc=cell.drawings as {drawings?:{showOn?:string[]}[]} | undefined;
     if(Array.isArray(doc?.drawings)) for(const item of doc.drawings) delete item.showOn;
   }
+  applyPendingFiveGeometry(state);
   shareSavedLines(state);
 }
 
@@ -33,11 +35,6 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
     <select aria-label="已保存布局"></select><button class="tv-btn-secondary" data-open>打开布局</button><button class="tv-btn-secondary" data-update>更新选中布局</button><button class="tv-btn-secondary" data-delete>删除</button></div>
     <div class="tv-info-line" role="status">正在读取布局…</div>`;
   const input=root.querySelector('input')!, select=root.querySelector('select')!, status=root.querySelector<HTMLElement>('[role=status]')!;
-  async function request(method:string,name='',state?:Layout) {
-    const res=await fetch('/api/layouts?name='+encodeURIComponent(name),{method,cache:'no-store',headers:{'X-Layout':'1','Content-Type':'application/json'},body:state?JSON.stringify(state):undefined});
-    if(!res.ok) throw Error('HTTP '+res.status);
-    return res.json();
-  }
   async function run(task:()=>Promise<void>){
     const buttons=root.querySelectorAll('button');
     buttons.forEach(b=>b.disabled=true);
@@ -53,7 +50,7 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
       button.title=names.includes(presetName(key))?'恢复已保存的五格视图':'打开默认五格视图';
       button.classList.toggle('has-layout',names.includes(presetName(key)));
     }
-    status.textContent=names.length?'绿色圆点表示已保存。各品种独立保存周期、分屏、指标和画线。':'点上方品种打开五格，调整后点「保存当前五格」。';
+    status.textContent=names.length?'绿色圆点表示已保存。各品种独立保存周期、分屏、指标和画线。':'点上方品种打开五格，拖动分屏或MACD高度会自动保存。';
   }
   const symbols={BTC:'BTC:BTCUSDT',SPX:'CBOE:SPX'} as const;
   const presetName=(key:string)=>key+' · 五格';
@@ -77,7 +74,7 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
       workspace.applyState(state);
       input.value='';
       select.value=names.includes(name)?name:'';
-      status.textContent=name+' 已打开，调整后请点「保存当前五格」。';
+      status.textContent=name+' 已打开，拖动分屏或MACD高度会自动保存。';
     }));
   }
   async function saveFive(){
@@ -87,7 +84,7 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
     const name=presetName(key);
     const state=workspace.getState();
     state.charts=state.charts?.filter(chart=>cells.some(c=>c.id===chart.id));
-    await request('PUT',name,state);
+    await saveLayout(name,state);
     input.value='';
     await list(name);status.textContent='已单独保存「'+name+'」';
   }
@@ -99,7 +96,7 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
     if(names.includes(name)||Object.keys(symbols).some(k=>presetName(k)===name)){
       status.textContent='该名称已使用，请换一个名字或选择已有布局更新。';return;
     }
-    await request('PUT',name,workspace.getState());
+    await saveLayout(name,workspace.getState());
     input.value='';
     await list(name);status.textContent='已另存为「'+name+'」';
   }));
@@ -110,7 +107,7 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
       status.textContent='固定五格请使用「保存当前五格」，按图表品种自动归档。';return;
     }
     if(!confirm('用当前视图覆盖「'+name+'」？'))return;
-    await request('PUT',name,workspace.getState());
+    await saveLayout(name,workspace.getState());
     status.textContent='已更新「'+name+'」';
   }));
   root.querySelector('[data-open]')!.addEventListener('click',()=>void run(async()=>{

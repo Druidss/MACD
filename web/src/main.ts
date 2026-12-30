@@ -15,6 +15,8 @@ import { tvDarkTheme, tvLightTheme } from './theme/tvTheme';
 import { mountChartReplay } from './ui/chartReplay';
 import { mountChartToolbar } from './ui/chartToolbar';
 import { mountPaneHeights } from './ui/paneHeights';
+import { mountFiveHeightAutosave } from './ui/fiveGeometry';
+import { registerScreenshotClipboard } from './ui/screenshotClipboard';
 import { mountStrategyDrawer, type StrategyDrawerController } from './ui/strategyDrawer';
 import { TvRenderer } from './ui/timeGrid';
 
@@ -93,7 +95,8 @@ const previousOverlay = STRATEGY_PRESETS.find(p => p.id === 'ema21-52')!.name;
 // Beyond one ~10k-bar chunk Vela paints the recent window first, then backfills older bars
 // backward in bounded ranged requests while the chart stays interactive.
 const HISTORY_BARS = 20_000;
-const workspace = new VelaWorkspace(velaRoot, {
+registerScreenshotClipboard(() => workspace);
+const workspace: VelaWorkspace = new VelaWorkspace(velaRoot, {
   layout: '1',
   symbol: 'BTC:BTCUSDT',
   timeframe: '60',
@@ -106,7 +109,7 @@ const workspace = new VelaWorkspace(velaRoot, {
   messages: {
     'widget.timeframe.short.days': '{n}d',
     'widget.timeframe.short.weeks': '{n}w',
-    'widget.topbar.screenshot': '下载截图 (Ctrl+Shift+S)',
+    'widget.topbar.screenshot': '复制截图到剪贴板',
   },
   upColor: '#089981',
   downColor: '#F23645',
@@ -188,6 +191,7 @@ workspace.sync.set('drawings', true);
 linkLevels(workspace);
 mountChartToolbar(workspace);
 mountPaneHeights(workspace);
+mountFiveHeightAutosave(workspace);
 mountChartReplay(workspace, practice, () => drawerCtrl?.scheduleRefresh());
 
 // 3. Mount TradingView-style bottom Strategy Tester, Trade List & Pine Editor

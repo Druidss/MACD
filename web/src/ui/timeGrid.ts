@@ -1,6 +1,7 @@
 import { cashDays, cashHours } from '../providers/spxComposite.ts';
 import { NativeRenderer, registerRendererLayer, type CrosshairEvent, type VelaTheme } from '@luxalgo/vela';
 import { chartClock, DAY } from './chartClock.ts';
+import { VERTICAL_MIRROR_LAYER, mirroredLines } from './verticalMirror.ts';
 
 // The reference 1h chart spans 22 day divisions in 981 px.
 const GRID_WIDTH = 981 / 22;
@@ -29,6 +30,28 @@ export class TvRenderer extends NativeRenderer {
   isSpx=()=>false;
   private timeGridVisible = true;
   private capturing = false;
+  private mirroredPort: NativeRenderer['userDrawingsPort'];
+  private mirrorSignature = '';
+
+  // This port is the authoritative document stream used by Vela itself. Mirroring
+  // through a renderer layer, rather than adding fake drawings, preserves undo/redo,
+  // drawing IDs, labels, edits and deletion across the synchronized five charts.
+  override get userDrawingsPort(): NativeRenderer['userDrawingsPort'] {
+    const port=super.userDrawingsPort;
+    if(port && this.mirroredPort!==port) {
+      this.mirroredPort=port;
+      this.mirrorSignature='';
+      const sync=port.syncDrawings.bind(port);
+      port.syncDrawings=(docs)=>{
+        sync(docs);
+        const lines=mirroredLines(docs), signature=JSON.stringify(lines);
+        if(signature===this.mirrorSignature)return;
+        this.mirrorSignature=signature;
+        this.setNativeData(VERTICAL_MIRROR_LAYER,lines);
+      };
+    }
+    return port;
+  }
 
   override mount(container: HTMLElement, theme: VelaTheme): void {
     this.isSpx=()=>!!container.closest('[data-spx-session]');

@@ -1,5 +1,6 @@
 import { timeframeToMs } from '@luxalgo/vela';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { copyWorkspaceScreenshot } from './screenshotClipboard';
 import { TIMEFRAMES, normalizeTimeframe, timeframeLabel } from '../providers/fullHistoryProvider';
 
 export function mountChartToolbar(workspace: VelaWorkspace): void {
@@ -81,14 +82,14 @@ export function mountChartToolbar(workspace: VelaWorkspace): void {
   }, { passive: false });
   syncToolbar();
 
-  root.querySelector('.vela-widget-screenshot')?.setAttribute('aria-keyshortcuts', 'Control+Shift+S');
+  root.querySelector('[id="vela-action-screenshot"], .vela-widget-screenshot')?.setAttribute('aria-keyshortcuts', 'Control+Shift+S');
   keymap.register({
     id: 'chart.quick-screenshot',
-    label: '下载图表截图',
+    label: '复制图表截图到剪贴板',
     category: '图表',
     keys: 'ctrl+shift+s',
     run: (event) => {
-      if (!event.repeat) workspace.downloadScreenshot();
+      if (!event.repeat) void copyWorkspaceScreenshot(workspace);
     },
   });
   // Vela listens inside the chart. Route this shortcut from the rest of the page too.
