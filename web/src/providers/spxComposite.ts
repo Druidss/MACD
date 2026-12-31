@@ -10,6 +10,11 @@ export function cashHours(day:number){
   return {start,end:start+(half?210:390)*MIN};
 }
 
+export function spxRegularAt(time:number) {
+  const day=Math.floor(time/DAY)*DAY, weekday=new Date(day).getUTCDay();
+  const {start,end}=cashHours(day);
+  return weekday!==0&&weekday!==6&&time>=start&&time<end;
+}
 export const cashDays=new Set<number>();
 
 // CME's trading day starts at 18:00 New York time, so overnight bars belong to the next cash session.
@@ -74,8 +79,11 @@ export function composeSpx(cash:OHLCV[],es:OHLCV[],minutes:number,base:number) {
   const basis=measureBasis(cash,es,base);
   let i=0;
   for(const f of es){
+    while(i<cash.length && cash[i].time<f.time) {
+      const spot=cash[i++];
+      if(spot.time>=es[0].time&&spxRegularAt(spot.time)) aggregate(spot);
+    }
     enter(f.time);
-    while(i<cash.length && cash[i].time<f.time) i++;
     const until=f.time+base*MIN;
     // Use cash minutes in the overlapping part of a futures bar that spans the opening bell.
     const regular=cashDays.has(day)&&f.time<end&&until>start;
@@ -89,6 +97,11 @@ export function composeSpx(cash:OHLCV[],es:OHLCV[],minutes:number,base:number) {
       }
       while(i<cash.length && cash[i].time<until && cash[i].time<end) aggregate(cash[i++]);
     }
+  }
+  // Cash remains authoritative even if the ES feed has stopped or missed bars.
+  while(i<cash.length) {
+    const spot=cash[i++];
+    if(spot.time>=es[0].time&&spxRegularAt(spot.time)) aggregate(spot);
   }
   return price;
 }

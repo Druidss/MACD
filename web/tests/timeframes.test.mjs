@@ -67,7 +67,7 @@ test('NQ builds minute intervals from exact resolutions and refuses missing seco
   assert.equal(info.timeframes.finest, '1');
   for (const [tf, intervals] of [
     ['1', 1], ['2', 1], ['3', 3], ['5', 1], ['8', 4],
-    ['10', 2], ['15', 3], ['30', 6], ['45', 9], ['90', 18],
+    ['10', 2], ['15', 3], ['20', 4], ['30', 6], ['45', 9], ['90', 18],
   ]) {
     assert.ok(info.timeframes.list.includes(tf));
     const [bar] = await provider.getBars('NQ=F', `${tf}m`, { from: start, to: start });
@@ -81,7 +81,7 @@ test('NQ builds minute intervals from exact resolutions and refuses missing seco
   }
 });
 
-test('NQ only enables seconds from imported observations, without filling gaps', async (t) => {
+test('NQ hides seconds in the chart picker while retaining native archive access', async (t) => {
   const start = Date.UTC(2026, 0, 5);
   const { provider } = await mockNq(t, { '1S': [
     [start, 10, 13, 9, 11, 5],
@@ -89,7 +89,8 @@ test('NQ only enables seconds from imported observations, without filling gaps',
     [start + 62000, 12, 12, 10, 11, 2],
   ] });
   const info = await provider.getSymbolInfo('NQ1!');
-  assert.equal(info.timeframes.finest, '1S');
+  assert.equal(info.timeframes.finest, '1');
+  assert.ok(info.timeframes.list.every(tf=>!tf.endsWith('S')));
   const bars = await provider.getBars('NQ1!', '5s', {});
   assert.deepEqual(bars, [
     { time: start, open: 10, high: 14, low: 9, close: 14, volume: 11 },
@@ -353,4 +354,38 @@ test('German quote times and restored layouts follow Berlin DST',()=>{
   const state={timezone:'Etc/UTC',charts:[]};
   prepareLayout(state);
   assert.equal(state.timezone,'Europe/Berlin');
+});
+
+import { TIMEFRAMES } from '../src/providers/fullHistoryProvider.ts';
+import { SPX_TIMEFRAMES } from '../src/providers/ibkrSpx.ts';
+import { singleLayoutState } from '../src/ui/layouts.ts';
+import { spxRegularAt } from '../src/providers/spxComposite.ts';
+test('single layout is isolated, preserving selected chart and its pane geometry',()=>{
+  const base={version:1,layout:'five-replay',activeCellId:'c3',charts:[
+    {id:'c1',symbol:'CBOE:SPX',timeframe:'60'},
+    {id:'c3',symbol:'CBOE:SPX',timeframe:'20',ext:{'macd.paneHeights':[.6,.4]}},
+    {id:'c5',symbol:'CBOE:SPX',timeframe:'180'}]};
+  const single=singleLayoutState(base);
+  assert.equal(single.layout,'1');
+  assert.equal(single.activeCellId,'c3');
+  assert.deepEqual(single.charts,[base.charts[1]]);
+  single.charts[0].ext['macd.paneHeights'][0]=.8;
+  assert.equal(base.charts[1].ext['macd.paneHeights'][0],.6);
+  assert.equal(base.layout,'five-replay');
+});
+test('20 minute chart is available and old seconds are migrated across saved layouts',()=>{
+  assert.equal(TIMEFRAMES[0],'1'); assert.ok(TIMEFRAMES.includes('20'));
+  assert.ok(SPX_TIMEFRAMES.includes('20')); assert.ok(!TIMEFRAMES.some(tf=>tf.endsWith('S')));
+  const state={layout:'1',charts:[{id:'c1',timeframe:'5S'}],timeframeFavorites:['1S','1','5']};
+  prepareLayout(state);
+  assert.equal(state.charts[0].timeframe,'1');assert.deepEqual(state.timeframeFavorites,['1','5','20']);
+});
+test('cash-only minute gaps and stale ES tail retain actual cash candles',()=>{
+  const stamp=t=>Date.parse('2026-12-31T'+t+':00Z');
+  const bar=(time,close)=>({time,open:close,high:close+1,low:close-1,close,volume:1});
+  const cash=[bar(stamp('14:30'),7300),bar(stamp('14:31'),7301),bar(stamp('15:09'),7311)];
+  const es=[bar(stamp('14:02'),7360),bar(stamp('14:03'),7361)];
+  assert.equal(composeSpx(cash,es,1,1).at(-1).time,stamp('15:09'));
+  assert.equal(composeSpx(cash,es,20,1).at(-1).close,7311);
+  assert.ok(spxRegularAt(stamp('14:30')));assert.ok(!spxRegularAt(stamp('21:00')));
 });

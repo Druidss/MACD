@@ -1,6 +1,6 @@
 import type { OHLCV } from '@luxalgo/vela';
 
-export const SPX_TIMEFRAMES = ['1','2','3','5','8','10','15','30','45','90','60','120','180','240','360','480','720','960','1080','1D','2D','3D','4D','5D','6D','7D','8D','10D','15D','30D','60D','1W','1M'];
+export const SPX_TIMEFRAMES = ['1','2','3','5','8','10','15','20','30','45','90','60','120','180','240','360','480','720','960','1080','1D','2D','3D','4D','5D','6D','7D','8D','10D','15D','30D','60D','1W','1M'];
 export function isLocalSpxAvailable() {
   return typeof location !== 'undefined' && !new URLSearchParams(location.search).has('cloud') && ['localhost','127.0.0.1'].includes(location.hostname);
 }

@@ -3,10 +3,24 @@ import { applyPendingFiveGeometry, layoutRequest as request, saveLayout } from '
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 
 type Layout = ReturnType<VelaWorkspace['getState']>;
+export const SINGLE_NAME='单图';
+export function singleLayoutState(base:Layout):Layout {
+  const active=base.charts?.find(c=>c.id===base.activeCellId)??base.charts?.[0];
+  return {...structuredClone(base),layout:'1',activeCellId:active?.id??'c1',
+    charts:active?[structuredClone(active)]:[]};
+}
 export function prepareLayout(state:Layout) {
   state.timezone='Europe/Berlin';
+  // Saved cloud and device states may still contain deprecated second intervals.
+  if(state.timeframeFavorites){
+    state.timeframeFavorites=state.timeframeFavorites.filter(tf=>!/^\d*S$/i.test(tf));
+    if(!state.ext?.tvMinuteFramesMigrated&&!state.timeframeFavorites.includes('20'))
+      state.timeframeFavorites.push('20');
+  }
+  state.ext={...state.ext,tvMinuteFramesMigrated:true};
   state.sync={...state.sync,drawings:true};
   for(const cell of state.charts??[]){
+    if(/^\d*S$/i.test(cell.timeframe??'')) cell.timeframe='1';
     // ES is folded into the rolling SPX. Its lines sit about one basis (~60 points) above SPX, so they are dropped.
     if(/(^|:)(ES1!|ES=F|ES)$/i.test(cell.symbol??'')){
       cell.symbol='CBOE:SPX';
@@ -26,6 +40,10 @@ export function prepareLayout(state:Layout) {
 export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
   if(!root) return;
   root.innerHTML=`<h4>我的布局 · 云端保存</h4>
+    <div class="layout-controls layout-single-controls">
+      <button class="tv-btn-secondary" data-single>单图</button>
+      <button class="tv-btn-primary" data-store-single>保存当前单图</button>
+    </div>
     <div class="layout-controls">
       <button class="tv-btn-secondary" data-five="BTC">BTC 五格</button>
       <button class="tv-btn-secondary" data-five="SPX">SPX 五格</button>
@@ -45,12 +63,15 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
     const names:string[]=await request('GET');
     select.replaceChildren(new Option('选择已保存的布局',''),...names.map(name=>new Option(name,name)));
     if(current) select.value=current;
+    const single=root.querySelector<HTMLButtonElement>('[data-single]')!;
+    single.title=names.includes(SINGLE_NAME)?'恢复已保存的单图布局':'打开当前选中图的单图视图';
+    single.classList.toggle('has-layout',names.includes(SINGLE_NAME));
     for(const key of ['BTC','SPX']){
       const button=root.querySelector<HTMLButtonElement>('[data-five="'+key+'"]')!;
       button.title=names.includes(presetName(key))?'恢复已保存的五格视图':'打开默认五格视图';
       button.classList.toggle('has-layout',names.includes(presetName(key)));
     }
-    status.textContent=names.length?'绿色圆点表示已保存。各品种独立保存周期、分屏、指标和画线。':'点上方品种打开五格，拖动分屏或MACD高度会自动保存。';
+    status.textContent=names.length?'绿色圆点表示已保存。单图和五格分别保存，保留周期、分屏、指标和画线。':'打开单图或五格后可分别云端保存。拖动五格分屏或MACD高度会自动保存。';
   }
   const symbols={BTC:'BTC:BTCUSDT',SPX:'CBOE:SPX'} as const;
   const presetName=(key:string)=>key+' · 五格';
@@ -77,6 +98,29 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
       status.textContent=name+' 已打开，拖动分屏或MACD高度会自动保存。';
     }));
   }
+  root.querySelector('[data-single]')!.addEventListener('click',()=>{
+    // Immediately leave a multichart grid even when the network is unavailable.
+    workspace.setLayout('1');
+    void run(async()=>{
+      const names:string[]=await request('GET');
+      if(names.includes(SINGLE_NAME)){
+        const state=singleLayoutState(await request('GET',SINGLE_NAME));
+        prepareLayout(state);
+        workspace.applyState(state);
+        select.value=SINGLE_NAME;
+        status.textContent='已恢复云端单图布局。';
+      }else {
+        status.textContent='单图已打开，点击「保存当前单图」保存。';
+      }
+      input.value='';
+    });
+  });
+  root.querySelector('[data-store-single]')!.addEventListener('click',()=>void run(async()=>{
+    if(workspace.cells().length!==1){status.textContent='请先点击「单图」';return;}
+    await saveLayout(SINGLE_NAME,singleLayoutState(workspace.getState()));
+    input.value='';
+    await list(SINGLE_NAME);status.textContent='已独立保存「单图」，五格配置不变。';
+  }));
   async function saveFive(){
     const cells=workspace.cells();
     const key=(['BTC','SPX'] as const).find(k=>cells.length===5&&cells.every(c=>(c.chart.market.symbol??c.symbol).split(':').pop()===symbols[k].split(':').pop()));
@@ -93,7 +137,7 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
     const name=input.value.trim();
     if(!name){input.focus();status.textContent='请填写新布局名称';return;}
     const names:string[]=await request('GET');
-    if(names.includes(name)||Object.keys(symbols).some(k=>presetName(k)===name)){
+    if(names.includes(name)||name===SINGLE_NAME||Object.keys(symbols).some(k=>presetName(k)===name)){
       status.textContent='该名称已使用，请换一个名字或选择已有布局更新。';return;
     }
     await saveLayout(name,workspace.getState());
@@ -103,6 +147,7 @@ export function mountLayouts(root: HTMLElement, workspace:VelaWorkspace) {
   root.querySelector('[data-update]')!.addEventListener('click',()=>void run(async()=>{
     const name=select.value;
     if(!name){status.textContent='请先选择要更新的布局';return;}
+    if(name===SINGLE_NAME){status.textContent='固定单图请使用「保存当前单图」。';return;}
     if(Object.keys(symbols).some(k=>presetName(k)===name)){
       status.textContent='固定五格请使用「保存当前五格」，按图表品种自动归档。';return;
     }

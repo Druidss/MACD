@@ -1,4 +1,4 @@
-import { composeSpx } from './spxComposite.ts';
+import { composeSpx, spxRegularAt } from './spxComposite.ts';
 import { DataUnavailableError, timeframeToMs } from '@luxalgo/vela';
 import type { BarRange, DataProvider, OHLCV, SymbolDescriptor, SymbolInfo } from '@luxalgo/vela';
 import { chartClock, DAY, germanTime } from '../ui/chartClock.ts';
@@ -59,8 +59,7 @@ const BINANCE_TOKENIZED: Record<string, string> = {
 };
 
 export const TIMEFRAMES = [
-  '1S', '5S', '10S', '15S', '30S',
-  '1', '2', '3', '5', '8', '10', '15', '30', '45', '90',
+  '1', '2', '3', '5', '8', '10', '15', '20', '30', '45', '90',
   '60', '120', '180', '240', '360', '480', '720', '960', '1080',
   '1D', '2D', '3D', '4D', '5D', '6D', '7D', '8D', '10D', '15D', '30D', '60D',
   '1W', '1M',
@@ -277,7 +276,7 @@ async function fetchBinanceBars(symbol: string, tf: string, range: BarRange): Pr
   const ratio = step / timeframeToMs(base);
   const pageSize = Math.floor(1000 / ratio);
   if (!BINANCE_INTERVAL_MAP[base] || pageSize < 1 || !Number.isInteger(ratio)) {
-    throw new DataUnavailableError({ reason: 'timeframe', symbol, timeframe: tf, finest: '1S', default: '60' });
+    throw new DataUnavailableError({ reason: 'timeframe', symbol, timeframe: tf, finest: '1', default: '60' });
   }
 
   // Limit a switch to eight 1000-bar requests, each covering whole target candles.
@@ -486,7 +485,7 @@ async function futuresArchives(market: 'nq' | 'es') {
   const frames = manifest[market]?.timeframes;
   if (!frames) throw new Error(market === 'es' ? '未初始化 ES，请运行 python scripts\\fetch_btc_history.py --es-only' : '无法读取 NQ 历史数据清单');
   const sources = new Map<string, string>();
-  for (const tf of TIMEFRAMES) {
+  for (const tf of ['1S','5S','10S','15S','30S',...TIMEFRAMES]) {
     // Use the largest exact divisor: 8m needs 2m bars, and 90m cannot use 1h bars.
     const key = archiveKey(root, tf, manifest);
     if (key) sources.set(tf, key.slice(key.indexOf(':') + 1));
@@ -646,33 +645,35 @@ async function yahooSeries(ticker:string,tf:string):Promise<Snapshot>{
   const pending=(async()=>{
     const minutes=Number(tf);
     const base=minutes%60===0?60:minutes%5===0?5:1;
+    if(!minutes) return rawYahoo('SPX',tf);
     const [spot,es,fine]=await Promise.all([
-      rawYahoo('SPX',minutes?'1':tf),
-      rawYahoo('ES1!',minutes?String(base):tf).catch(()=>null),
-      minutes && base===60 ? rawYahoo('ES1!','5').catch(()=>null) : null,
+      rawYahoo('SPX','1'),
+      rawYahoo('ES1!',String(base)).catch(()=>null),
+      base===60 ? rawYahoo('ES1!','5').catch(()=>null) : null,
     ]);
+    const regular=spxRegularAt(Date.now());
     if(!es?.bars.length || es.detail.includes('历史档案') || spot.detail.includes('历史档案')){
-      return {bars:minutes?derivedBars(spot.bars,tf,()=>spxSession(spot.bars,minutes)):spot.bars,stale:true,detail:'SPX · 数据异常 · 仅现货'};
+      return {bars:derivedBars(spot.bars,tf,()=>spxSession(spot.bars,minutes)),stale:regular?spot.stale:true,detail:regular?'SPX · 盘中现货 · '+spot.detail.split(' · ').slice(1).join(' · '):'SPX · 数据异常 · 仅现货',asOf:spot.asOf};
     }
     let bars=spot.bars;
     if(minutes){
-      const cutoff=Math.floor((es.asOf??Date.now())/60000)*60000;
-      const cash=spot.bars.filter(b=>b.time<=cutoff);
+      const cash=spot.bars;
       const combined=composeSpx(cash,es.bars,minutes,base);
       // A 1h bar straddles the opening bell. Use finer bars where available.
       if(fine?.bars.length && !fine.stale){
-        const recent=composeSpx(cash,fine.bars.filter(b=>b.time<=cutoff),minutes,5);
+        const recent=composeSpx(cash,fine.bars,minutes,5);
         const firstFull=recent[1]?.time;
-        if(firstFull && recent.at(-1)!.time>=combined.at(-1)!.time){
+        if(firstFull && recent.at(-1)!.time>=(combined.at(-1)?.time??0)){
           combined.splice(0,combined.length,...combined.filter(b=>b.time<firstFull),...recent.slice(1));
         }
       }
-      const first=combined[0].time;
+      const first=combined[0]?.time;
       const history=await spxHistory(tf);
-      const cut=history.findIndex(b=>b.time>=first);
-      bars=history.slice(0,cut<0?history.length:cut).concat(combined);
+      const cut=history.findIndex(b=>first!==undefined&&b.time>=first);
+      bars=combined.length?history.slice(0,cut<0?history.length:cut).concat(combined):derivedBars(spot.bars,tf,()=>spxSession(spot.bars,minutes));
     }
-    return {bars,stale:es.stale,detail:(minutes?'滚动 SPX · 盘外 ES 按基差折算':'SPX 日线')+' · '+es.detail.split(' · ').slice(1).join(' · ')};
+    const feed=regular?spot:es;
+    return {bars,stale:feed.stale,detail:(regular?'滚动 SPX · 盘中现货':'滚动 SPX · 盘外 ES 按基差折算')+' · '+feed.detail.split(' · ').slice(1).join(' · '),asOf:feed.asOf};
   })();
   snapshots.set(key,{at:Date.now(),pending});
   return pending;
@@ -778,7 +779,7 @@ export class FullHistoryProvider implements DataProvider {
     }
     const futures = futuresMarket(clean);
     if (futures) {
-      const list = useYahoo(clean,'1') ? SPX_TIMEFRAMES : (await futuresArchives(futures)).list;
+      const list = useYahoo(clean,'1') ? SPX_TIMEFRAMES : (await futuresArchives(futures)).list.filter(tf=>!tf.endsWith('S'));
       return {
         ticker: futures === 'es' ? 'ES1!' : 'NQ1!',
         description: futures === 'es'
@@ -792,7 +793,7 @@ export class FullHistoryProvider implements DataProvider {
         pricescale: 100,
         minmov: 25,
         timeframes: {
-          finest: list[0],
+          finest: list[0] ?? '1',
           default: '1D',
           list,
         },
@@ -812,7 +813,7 @@ export class FullHistoryProvider implements DataProvider {
         pricescale: 100,
         minmov: 1,
         timeframes: {
-          finest: '1S',
+          finest: '1',
           default: tokenized ? '1' : '60',
           list: TIMEFRAMES,
         },
@@ -830,7 +831,7 @@ export class FullHistoryProvider implements DataProvider {
       pricescale: 100,
       minmov: 1,
       timeframes: {
-        finest: '1S',
+        finest: '1',
         default: '60',
         list: TIMEFRAMES,
       },
@@ -859,7 +860,7 @@ export class FullHistoryProvider implements DataProvider {
         reason: 'timeframe',
         symbol: clean,
         timeframe,
-        finest: '1S',
+        finest: '1',
         default: '60',
       });
     }

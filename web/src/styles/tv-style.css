@@ -839,8 +839,10 @@ body {
 }
 .layout-controls { display:flex; flex-wrap:wrap; gap:8px; margin-block:8px; }
 .layout-controls :is(input,select) { background:#151c2a; color:inherit; border:1px solid #38445b; border-radius:5px; padding:7px; min-width:0; max-width:100%; flex:1 1 140px; }
-[data-five].has-layout::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:6px; background:#49cda6; vertical-align:middle; }
+[data-five].has-layout::before, [data-single].has-layout::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:6px; background:#49cda6; vertical-align:middle; }
 @media(max-width:600px) {
   .layout-controls button { min-height:38px; }
   .tv-tab-btn[data-tab="layouts"] { color:#91b7ff; }
 }
+
+.layout-single-controls button { flex:1 1 112px; }
